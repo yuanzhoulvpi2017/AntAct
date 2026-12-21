@@ -15,6 +15,7 @@ from vllm.v1.engine.async_llm import AsyncLLM
 
 ROOT = Path(__file__).resolve().parent
 REQUEST = "antact-mm"
+THINK_TAGS = ("<think>", "</think>")
 CASES = [
     (
         "first",
@@ -41,11 +42,16 @@ def prepare(engine, index):
         question += "最后附上第一轮的暗号。"
     # vLLM drops the previous sampled stop token before appending the update.
     prefix = "<|im_end|>\n" if index else ""
-    prompt = (
-        prefix
-        + "<|im_start|>user\n(<image>./</image>)(<audio>./</audio>)\n"
-        + question
-        + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    prompt = prefix + engine.get_tokenizer().apply_chat_template(
+        [
+            {
+                "role": "user",
+                "content": "(<image>./</image>)(<audio>./</audio>)\n" + question,
+            }
+        ],
+        tokenize=False,
+        add_generation_prompt=True,
+        enable_thinking=False,
     )
     media = {"image": Image.new("RGB", (224, 224), color), "audio": (audio, rate)}
     (inputs,) = engine.renderer.render_cmpl(
@@ -83,7 +89,12 @@ async def run(engine, mode):
             record("accepted", i)
 
     params = SamplingParams(
-        temperature=0, max_tokens=64, output_kind=RequestOutputKind.DELTA
+        temperature=0,
+        max_tokens=64,
+        output_kind=RequestOutputKind.DELTA,
+        # Interrupted turns can reopen the empty reasoning block. Prevent
+        # generation of either delimiter rather than filtering the text.
+        bad_words=list(THINK_TAGS),
     )
     i = 0
     answers = [""] * len(CASES)
@@ -115,6 +126,8 @@ async def run(engine, mode):
                     gates[i].set()
                     i += 1
     print("answers", answers)
+    if any(tag in answer for answer in answers for tag in THINK_TAGS):
+        raise RuntimeError("Unexpected thinking markup in raw output")
     if i != len(CASES):
         raise RuntimeError(f"Only {i} completed chunks")
     for j, (_, _, _, label, color, place) in enumerate(CASES):
