@@ -1,10 +1,11 @@
+import AVFoundation
 import AppKit
 import ScreenCaptureKit
 
 // The panel is excluded from capture. Only send a frame when the worker is free.
 final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDelegate {
   private let worker = Process(), input = Pipe(), output = Pipe()
-  private let title = NSTextField(labelWithString: "AntAct    ·    正在连接 Ubuntu，尚未采集")
+  private let title = NSTextField(labelWithString: "AntAct    ·    准备就绪，尚未采集")
   private let text = NSTextField(wrappingLabelWithString: "等待 MiniCPM 加载…")
   private let stop = NSButton(title: "停止", target: nil, action: nil)
   private var panel: NSPanel!
@@ -15,7 +16,15 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
   private var line = "", last = ""
   private var begin = 0.0, submitted = 0.0
   private var now: Double { ProcessInfo.processInfo.systemUptime }
-  private let duration = 20.0
+  private let micCheck = CommandLine.arguments.contains("--check-mic")
+  private let useMic = !CommandLine.arguments.contains("--screen-only")
+  private let mic = Microphone()
+  private var latest: CGImage?
+  private var phrases: [Data] = []
+  private var replyUntil = 0.0
+  private var audioRequest = false
+  private let start = NSButton(title: "开始", target: nil, action: nil)
+  private var source: String { useMic ? "主屏 + 麦克风" : "仅主屏" }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     let area = NSScreen.screens[0].visibleFrame
@@ -42,8 +51,16 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     stop.action = #selector(cancel)
     for v in [title, text, stop] as [NSView] { panel.contentView!.addSubview(v) }
     panel.orderFrontRegardless()
-    if CommandLine.arguments.contains("--check") {
+    if micCheck || CommandLine.arguments.contains("--check") {
       Task { @MainActor in
+        if micCheck {
+          title.stringValue = "AntAct   ·   本机麦克风检查"
+          text.stringValue = "只验证两秒采样数据，不发送、不保存。"
+          guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            finish("未获麦克风权限")
+            return
+          }
+        }
         do { try await startCapture() } catch {
           print(error.localizedDescription)
           NSApp.terminate(nil)
@@ -51,11 +68,38 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
       }
       return
     }
+    title.stringValue = "AntAct    ·    " + source + "    ·    未采集"
+    text.stringValue = "点击开始后通过 SSH 发送到 Ubuntu，持续到你停止。"
+    stop.title = "退出"
+    start.frame = NSRect(x: 350, y: 84, width: 86, height: 32)
+    start.target = self
+    start.action = #selector(connect)
+    panel.contentView!.addSubview(start)
+  }
+
+  @objc private func connect() {
+    start.isHidden = true
+    stop.title = "停止"
+    title.stringValue = "AntAct    ·    正在准备 " + source
+    text.stringValue = "正在连接 Ubuntu 并加载 MiniCPM，暂未采集。"
+    Task { @MainActor in
+      if useMic {
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        if !granted {
+          finish("请在系统设置中允许麦克风访问")
+          return
+        }
+      }
+      if !ended { launchWorker() }
+    }
+  }
+
+  private func launchWorker() {
     signal(SIGPIPE, SIG_IGN)
     worker.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
     worker.arguments = [
       "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=10", "ubuntu",
-      "cd ~/project/AntAct && bash experiments/screen_caption/worker.sh",
+      "cd ~/project/AntAct && bash experiments/screen_caption/worker.sh" + (useMic ? " --mic" : ""),
     ]
     worker.standardInput = input
     worker.standardOutput = output
@@ -78,6 +122,7 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
             if let num = event["done"] as? Int {
               received = num
               if !line.isEmpty {
+                if audioRequest { replyUntil = now + 2 }
                 last = line
                 captions += 1
               }
@@ -125,24 +170,37 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     cfg.queueDepth = 3
     cfg.showsCursor = false
     cfg.capturesAudio = false
+    cfg.captureMicrophone = useMic
     let s = SCStream(filter: filter, configuration: cfg, delegate: self)
-    try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main)
+    if !micCheck { try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main) }
+    if useMic { try s.addStreamOutput(self, type: .microphone, sampleHandlerQueue: .main) }
     stream = s
+    if micCheck {
+      guard !ended else { return }
+      begin = now
+      try await s.startCapture()
+      try await Task.sleep(nanoseconds: 2_000_000_000)
+      finish(mic.chunks > 0 ? "麦克风检查通过" : "没有音频数据")
+      return
+    }
     for seconds in (1...5).reversed() {
       if ended { return }
-      title.stringValue = "AntAct    ·    \(seconds) 秒后采集主屏    ·    仅画面"
-      text.stringValue = "可以切换应用或滚动页面。画面通过 SSH 发往 Ubuntu，20 秒后自动停止。"
+      title.stringValue = "AntAct    ·    \(seconds) 秒后开始    ·    \(source)"
+      text.stringValue = "内容通过 SSH 发送至 Ubuntu。点击停止结束，不限时。"
       try await Task.sleep(nanoseconds: 1_000_000_000)
     }
     if ended { return }
     begin = now
     text.stringValue = "正在观察主屏幕…"
-    DispatchQueue.main.asyncAfter(deadline: .now() + duration) { self.finish("采集结束") }
     Task { @MainActor in
-      while !self.ended {
-        let remaining = Int(ceil(max(0, self.duration - self.now + self.begin)))
-        self.title.stringValue =
-          "AntAct    ·    主屏 → Ubuntu    \(remaining)s    ·    已描述 \(self.captions) 次"
+      while !ended {
+        let seconds = Int(now - begin)
+        var state = audioRequest && busy ? "回答中" : (mic.speaking ? "正在听" : source)
+        if useMic && seconds > 3 && mic.chunks == 0 { state = "麦克风无数据" }
+        title.stringValue =
+          "AntAct  ·  " + state + "  ·  " + String(format: "%02d:%02d", seconds / 60, seconds % 60)
+          + "  ·  \(captions) 条"
+        sendLatest()
         try? await Task.sleep(nanoseconds: 200_000_000)
       }
     }
@@ -157,7 +215,22 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
   func stream(
     _ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType
   ) {
-    guard !ended, begin > 0, now - begin < duration,
+    guard !ended, begin > 0 else { return }
+    if type == .microphone {
+      do {
+        try mic.accept(sample) { pcm in
+          if micCheck { return }
+          guard phrases.count < 4 else {
+            finish("语音队列已满，已停止")
+            return
+          }
+          phrases.append(pcm)
+          sendLatest()
+        }
+      } catch { finish("麦克风音频转换失败") }
+      return
+    }
+    guard type == .screen,
       let metadata = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
         as? [[SCStreamFrameInfo: Any]],
       metadata.first?[.status] as? Int == SCFrameStatus.complete.rawValue,
@@ -166,13 +239,17 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     // Copy out of ScreenCaptureKit's tiny surface pool.
     let ci = CIImage(cvPixelBuffer: buffer)
     pending = context.createCGImage(ci, from: ci.extent)
+    latest = pending
     frames += 1
     sendLatest()
   }
 
   private let context = CIContext(options: [.cacheIntermediates: false])
   private func sendLatest() {
-    guard !ended, !busy, let image = pending, now - begin < duration else { return }
+    guard !ended, !busy else { return }
+    audioRequest = !phrases.isEmpty
+    if !audioRequest && (mic.speaking || now < replyUntil) { return }
+    guard let image = audioRequest ? latest : pending else { return }
     pending = nil
     guard
       let jpeg = NSBitmapImageRep(cgImage: image).representation(
@@ -183,6 +260,10 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     submitted = now
     sent += 1
     var data = jpeg.base64EncodedData()
+    if audioRequest {
+      data.append(32)
+      data.append(phrases.removeFirst().base64EncodedData())
+    }
     data.append(10)
     let handle = input.fileHandleForWriting
     DispatchQueue.global().async { [data] in
@@ -193,26 +274,34 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
   }
 
   @objc private func cancel() {
-    if ended { NSApp.terminate(nil) } else { finish("手动停止") }
+    if ended || (!start.isHidden && !micCheck) { NSApp.terminate(nil) } else { finish("手动停止") }
   }
 
   private func finish(_ message: String) {
     guard !ended else { return }
     ended = true
     pending = nil
+    latest = nil
+    phrases.removeAll()
     stream?.stopCapture { _ in }
     try? input.fileHandleForWriting.close()
     title.stringValue = "AntAct    ·    \(message)    ·    已描述 \(captions) 次"
     text.stringValue = last.isEmpty ? message : last
     stop.title = "关闭"
     print(
-      "status=\(message) frames=\(frames) sent=\(sent) replies=\(received) captions=\(captions)")
+      "status=\(message) frames=\(frames) mic_chunks=\(mic.chunks) sent=\(sent) replies=\(received) captions=\(captions)"
+    )
     fflush(stdout)
     DispatchQueue.main.asyncAfter(deadline: .now() + 6) { NSApp.terminate(nil) }
   }
 }
-let app = NSApplication.shared
-let delegate = Caption()
-app.setActivationPolicy(.accessory)
-app.delegate = delegate
-app.run()
+@main
+struct CaptionApp {
+  @MainActor static func main() {
+    let app = NSApplication.shared
+    let delegate = Caption()
+    app.setActivationPolicy(.accessory)
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+  }
+}

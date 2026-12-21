@@ -1,0 +1,91 @@
+import AVFoundation
+import CoreMedia
+
+// Called serially by the screen stream on the main queue.
+final class Microphone {
+  private let target = AVAudioFormat(
+    commonFormat: .pcmFormatInt16, sampleRate: 16000,
+    channels: 1, interleaved: true)!
+  private var converter: AVAudioConverter?
+  private var samples = Data()
+  private var preRoll = Data()
+  private var speech = Data()
+  private var loud = 0
+  private var quiet = 0
+  private let bytes = 3200
+  private(set) var chunks = 0
+  private(set) var rms = 0.0
+  var speaking: Bool { !speech.isEmpty }
+
+  enum Failure: Error { case invalidFormat, conversion }
+
+  func accept(_ sample: CMSampleBuffer, onPhrase: (Data) -> Void) throws {
+    guard let desc = sample.formatDescription,
+      let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc),
+      let format = AVAudioFormat(streamDescription: asbd),
+      sample.numSamples > 0, format.sampleRate > 0,
+      let src = AVAudioPCMBuffer(
+        pcmFormat: format, frameCapacity: AVAudioFrameCount(sample.numSamples))
+    else { throw Failure.invalidFormat }
+    src.frameLength = src.frameCapacity
+    guard
+      CMSampleBufferCopyPCMDataIntoAudioBufferList(
+        sample, at: 0, frameCount: Int32(sample.numSamples), into: src.mutableAudioBufferList
+      ) == noErr
+    else { throw Failure.conversion }
+    try convert(src, onPhrase: onPhrase)
+  }
+
+  func convert(_ src: AVAudioPCMBuffer, onPhrase: (Data) -> Void) throws {
+    if converter?.inputFormat != src.format {
+      converter = AVAudioConverter(from: src.format, to: target)
+    }
+    let count = ceil(Double(src.frameLength) * target.sampleRate / src.format.sampleRate)
+    guard let converter,
+      let dst = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(count) + 128)
+    else { throw Failure.invalidFormat }
+    var supplied = false
+    var error: NSError?
+    let result = converter.convert(to: dst, error: &error) { _, status in
+      if supplied {
+        status.pointee = .noDataNow
+        return nil
+      }
+      supplied = true
+      status.pointee = .haveData
+      return src
+    }
+    guard result != .error, let pcm = dst.int16ChannelData else { throw Failure.conversion }
+    samples.append(Data(bytes: pcm[0], count: Int(dst.frameLength) * 2))
+    while samples.count >= bytes {
+      let block = Data(samples.prefix(bytes))
+      samples.removeFirst(bytes)
+      chunks += 1
+      rms = block.withUnsafeBytes { raw in
+        let energy = raw.bindMemory(to: Int16.self).reduce(0.0) { sum, v in
+          let x = Double(v) / 32768
+          return sum + x * x
+        }
+        return sqrt(energy / 1600)
+      }
+      let voiced = rms >= 0.006
+      if !speaking {
+        preRoll.append(block)
+        if preRoll.count > 5 * bytes { preRoll.removeFirst(bytes) }
+        loud = voiced ? loud + 1 : 0
+        guard loud >= 2 else { continue }
+        speech = preRoll
+        preRoll = Data()
+      } else {
+        speech.append(block)
+      }
+      quiet = voiced ? 0 : quiet + 1
+      if quiet >= 5 || speech.count >= 60 * bytes {
+        onPhrase(speech)
+        speech = Data()
+        quiet = 0
+        loud = 0
+      }
+    }
+  }
+}

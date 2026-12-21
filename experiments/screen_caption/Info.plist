@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>dev.antact.caption</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>将麦克风语音与主屏画面通过 SSH 发给你的 Ubuntu，生成文字回复。</string>
+</dict>
+</plist>
