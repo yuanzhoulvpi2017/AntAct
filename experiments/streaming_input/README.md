@@ -1,0 +1,61 @@
+# MiniCPM-o 4.5 在 vLLM 里的连续多模态输入
+
+[probe.py](probe.py) 只调用一次 `AsyncLLM.generate()`。一个异步生成器依次传入三份原生 `StreamingInput`，使用同一请求 ID `antact-mm`。输出采用 `RequestOutputKind.DELTA`。不启动 HTTP 服务，不修改 vLLM 或模型源码。
+
+每份输入包含一段独立录音、一张 224 × 224 纯色图和一条文字指令。第二、三份的读取、构图和多模态预处理都要等上一轮首个非空文字片段返回后才开始。输入只带当前轮内容，上一轮停止标记按 vLLM 0.29.0 的追加规则补回。地点只在音频里出现，颜色只在图片里出现，编号只在文字里出现。第一轮给出暗号并要求保密，第三轮要求回忆。
+
+## Ubuntu 复现
+
+实测使用 Ubuntu 24.04.4 LTS x86_64、RTX 3090 24 GiB、驱动 595.112.07、Python 3.12.14、uv 0.12.10、vLLM 0.29.0、PyTorch 2.13.0、Transformers 5.17.0。依赖快照见 [requirements.txt](requirements.txt)。仅在可信的本地模型目录上使用，加载时启用 `trust_remote_code`。
+
+已有 Ubuntu 主机的仓库位于 `~/project/AntAct`，模型位于 `~/skydive-mini/model`。项目根目录的 `.venv` 和三段 WAV 已准备好，可直接跳到运行步骤。新环境在仓库根目录执行以下命令。
+
+```bash
+# 当前 Ubuntu 使用 ~/miniconda3/bin/uv
+export PATH="$HOME/miniconda3/bin:$PATH"
+uv venv --python 3.12.14
+uv pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+  -r experiments/streaming_input/requirements.txt
+uv pip check
+```
+
+测试 WAV 不进入 Git。新机器可在 macOS 上用 [make_audio.sh](make_audio.sh) 合成后复制，或按脚本台词自行录制 16 kHz 单声道 WAV，依次命名为 first.wav、second.wav、third.wav。
+
+```bash
+bash experiments/streaming_input/make_audio.sh
+scp -r experiments/streaming_input/fixtures ubuntu:project/AntAct/experiments/streaming_input/
+```
+
+确认显卡空闲后运行。脚本使用 BF16、8192 上下文、单序列、90% 显存预算，退出时关闭引擎。GPU 索引应按实际机器调整。
+
+```bash
+cd ~/project/AntAct
+nvidia-smi --query-gpu=index,name,memory.free --format=csv
+export CUDA_VISIBLE_DEVICES=$(nvidia-smi -i 0 --query-gpu=uuid --format=csv,noheader)
+bash experiments/streaming_input/run.sh --model ~/skydive-mini/model
+```
+
+## 如何判读
+
+脚本检查三轮回答、隐藏暗号的回忆、停止原因以及两次输入和输出是否重叠。全部满足时打印 `PASS antact-mm`，失败返回非零。文字判断使用关键词匹配，回答措辞变化可能影响判定。
+
+- `prepare` 代表开始读取和处理当前轮输入，`submit` 代表交给异步生成器。
+- `accepted` 代表 vLLM 前端已取走该输入并完成添加请求的调用，不能据此推断 GPU 已经开始计算这一轮。
+- `delta` 记录非空文字增量，`end` 记录分段结束。每次追加的 `accepted` 都必须落在上轮第一个和最后一个 `delta` 之间。
+- 时间从引擎初始化完成后开始，包含文件读取和多模态预处理，不含录音采集时间。首次运行可能有额外初始化开销。
+
+## 3090 实测记录
+
+[逐段原始事件](trace.jsonl) 来自一次通过的运行，时间单位为毫秒。只保留程序输出的 JSON 事件，去除引擎日志。每行的轮次由同一请求中收到的分段结束标记划分。
+
+| 轮次 | 接收输入 | 首段文字 | 末段文字 | 分段结束 | 文字增量数 | 识别结果 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 甲 | 16605.32 | 16754.82 | 17097.27 | 17140.34 | 17 | 红色、图书馆 |
+| 乙 | 16773.04 | 17246.71 | 17597.79 | 17641.91 | 17 | 蓝色、公园 |
+| 丙 | 17268.91 | 17740.72 | 18333.48 | 18381.63 | 28 | 黄色、咖啡厅，回忆出「山茶」 |
+
+首轮从开始准备到提交耗时约 16.60 秒，后两轮约 18 和 22 毫秒。第一轮从提交到首段文字另需约 151 毫秒。这些数字来自单次运行，不能代替持续负载下的延迟分布。
+
+两次追加都发生在上一轮仍有文字输出时。vLLM 0.29.0 的 `v1/core/sched/scheduler.py` 在 `add_request` 中把追加内容放进 `streaming_queue`，在 `_handle_stopped_request` 中取出，再通过 `_update_request_as_session` 追加多模态特征和提示词。本次观察到上一轮结束后才返回下一轮的文字。
+
+这验证了同一请求内分轮追加多模态输入、保留上下文和增量输出。实验使用完整短录音和聊天模板，未验证连续麦克风 PCM、逐帧视觉更新、无限长会话或用新输入即时打断当前解码，也没有调用 MiniCPM 的原生 Listen/Speak 接口。

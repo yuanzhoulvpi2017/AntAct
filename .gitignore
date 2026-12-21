@@ -1,1 +1,7 @@
 /local-research/
+
+/.venv/
+/.tools/
+__pycache__/
+/experiments/streaming_input/fixtures/
+/experiments/streaming_input/*.log
