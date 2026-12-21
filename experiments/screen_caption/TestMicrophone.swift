@@ -33,6 +33,13 @@ struct AudioTest {
       try feed(100, tone: false)
       precondition(lengths.count == 6 && lengths.max() == 60 && !mic.speaking)
       precondition((321...322).contains(mic.chunks))
+      mic.discardClippedTail = true
+      try feed(750, tone: true)
+      try feed(110, tone: false)
+      precondition(lengths.count == 7 && lengths.last == 60)
+      try feed(80, tone: true)
+      try feed(110, tone: false)
+      precondition(lengths.count == 8 && lengths.last! < 60)
       print("PASS", hz, mic.chunks, lengths)
     }
   }

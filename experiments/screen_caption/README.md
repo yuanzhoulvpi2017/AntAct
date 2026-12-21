@@ -16,6 +16,7 @@ bash experiments/screen_caption/demo.sh
 - 加 `--screen-only` 只观察主屏，不申请麦克风权限。
 - 加 `--check` 检查显示器和字幕窗排除条件，不采集或发送内容。
 - 加 `--check-mic` 在本机检查两秒麦克风采样，不上传，也不采集画面。
+- 加 `--calculator` 使用[语音计算器实验](../accessibility/README.md)，只向模型传语音。默认预览指令，另加 `--execute` 才会操作系统计算器。
 
 停止时立即禁用后续发送，丢弃本机未发送片段并关闭输入流。已发出的最后一次推理可能仍在收尾。远端读到 EOF 后关闭 vLLM 引擎。
 

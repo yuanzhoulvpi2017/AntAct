@@ -126,19 +126,22 @@ final class Diagnostics {
     return data
   }
 
-  func request(_ id: Int, image: Data, pcm: Data?, metadata: [String: Any]) throws {
+  func request(_ id: Int, image: Data?, pcm: Data?, metadata: [String: Any]) throws {
     let date = Date()
     let dir = try location(date)
     let name = String(format: "%06d", id)
     var row = metadata
     row["id"] = id
-    if image != lastImage {
-      try image.write(to: dir.appendingPathComponent(name + ".jpg"), options: .withoutOverwriting)
-      lastName = name + ".jpg"
-      lastImage = image
+    pendingImage = nil
+    if let image {
+      if image != lastImage {
+        try image.write(to: dir.appendingPathComponent(name + ".jpg"), options: .withoutOverwriting)
+        lastName = name + ".jpg"
+        lastImage = image
+      }
+      row["image"] = lastName
+      pendingImage = day + "/" + session + "/" + lastName!
     }
-    row["image"] = lastName
-    pendingImage = day + "/" + session + "/" + lastName!
     if let pcm {
       let audioName = name + ".wav"
       try Self.wav(pcm).write(

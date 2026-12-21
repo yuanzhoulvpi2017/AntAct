@@ -128,6 +128,11 @@ async def main():
         )
     )
     try:
+        if "--calculator" in sys.argv:
+            from calculator import serve
+
+            await serve(engine, load_silero_vad(), check_speech, send)
+            return
         red = Image.new("RGB", (960, 600), "red")
         blue = Image.new("RGB", (960, 600), "blue")
         sample = await describe(engine, 0, red, blue, False)

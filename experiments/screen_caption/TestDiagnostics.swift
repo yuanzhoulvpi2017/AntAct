@@ -29,14 +29,17 @@ struct DiagnosticsTest {
     try logs.request(1, image: image, pcm: Data(count: 16000 * 2), metadata: ["split": "pause"])
     try logs.response(["done": 1, "speech_ms": 650], text: "测试", rtt: 220, first: 120)
     try logs.request(2, image: image, pcm: nil, metadata: [:])
+    try logs.request(3, image: nil, pcm: Data(count: 3200), metadata: [:])
     let wav = try AVAudioFile(forReading: dir.appendingPathComponent("000001.wav"))
     precondition(wav.length == 16000 && wav.fileFormat.sampleRate == 16000)
     let rows = try String(contentsOf: dir.appendingPathComponent("events.jsonl"), encoding: .utf8)
       .split(separator: "\n").map {
         try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any]
       }
-    precondition(rows.count == 4 && rows[2]["text"] as? String == "测试")
+    precondition(rows.count == 5 && rows[2]["text"] as? String == "测试")
     precondition(rows[1]["audio_ms"] as? Int == 1000 && rows[3]["image"] as? String == "000001.jpg")
+    precondition(rows[4]["image"] == nil && rows[4]["audio"] as? String == "000003.wav")
+    precondition(!fm.fileExists(atPath: dir.appendingPathComponent("000003.jpg").path))
     print("PASS: WAV, per-request media and reply, two local dates, symlinks, unrelated files")
   }
 }

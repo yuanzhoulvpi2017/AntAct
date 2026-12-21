@@ -18,6 +18,10 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
   private var now: Double { ProcessInfo.processInfo.systemUptime }
   private let micCheck = CommandLine.arguments.contains("--check-mic")
   private let useMic = !CommandLine.arguments.contains("--screen-only")
+  private let calculatorMode = CommandLine.arguments.contains("--calculator")
+  private let execute = CommandLine.arguments.contains("--execute")
+  @MainActor private lazy var calculator = CalculatorAX()
+  private var clipped = false
   private let mic = Microphone()
   private var latest: CGImage?
   private var phrases: [(pcm: Data, end: Double)] = []
@@ -27,7 +31,10 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
   private var replyUntil = 0.0
   private var audioRequest = false
   private let start = NSButton(title: "开始", target: nil, action: nil)
-  private var source: String { useMic ? "主屏 + 麦克风" : "仅主屏" }
+  private var source: String {
+    if calculatorMode { return execute ? "计算器 · 执行" : "计算器 · 仅预览" }
+    return useMic ? "主屏 + 麦克风" : "仅主屏"
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     let area = NSScreen.screens[0].visibleFrame
@@ -73,6 +80,16 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     }
     title.stringValue = "AntAct    ·    " + source + "    ·    未采集"
     text.stringValue = "点击开始后通过 SSH 发送到 Ubuntu。截图、语音与回复保存在本机项目 temp，保留今天和昨天。"
+    if calculatorMode {
+      mic.discardClippedTail = true
+      start.title = execute ? "开始执行" : "开始预览"
+      text.stringValue = (execute ? "将打开并操作系统计算器，重置当前算式。" : "只展示模型指令，不操作计算器。")
+        + "语音发到 Ubuntu，录音和结果存本机 temp 两天。"
+      calculator.shouldStop = { [weak self] in
+        guard let self else { return true }
+        return self.ended || self.mic.speaking || !self.phrases.isEmpty
+      }
+    }
     stop.title = "退出"
     start.frame = NSRect(x: 350, y: 84, width: 86, height: 32)
     start.target = self
@@ -102,7 +119,8 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     worker.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
     worker.arguments = [
       "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=10", "ubuntu",
-      "cd ~/project/AntAct && bash experiments/screen_caption/worker.sh" + (useMic ? " --mic" : ""),
+      "cd ~/project/AntAct && bash experiments/screen_caption/worker.sh"
+        + (calculatorMode ? " --calculator" : (useMic ? " --mic" : "")),
     ]
     worker.standardInput = input
     worker.standardOutput = output
@@ -117,13 +135,21 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
           guard row.hasPrefix("ANTACT "), !ended else { continue }
           let data = Data(row.dropFirst(7).utf8)
           if let event = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if event["ready"] != nil { try await startCapture() }
+            if event["ready"] != nil {
+              guard !calculatorMode || event["mode"] as? String == "calculator" else {
+                finish("请同步 Ubuntu 的计算器模式")
+                return
+              }
+              try await startCapture()
+            }
             if let delta = event["delta"] as? String {
+              if calculatorMode && (!busy || event["seq"] as? Int != sent) { continue }
               if firstDelta == nil { firstDelta = Int(1000 * (now - submitted)) }
               line += delta
               text.stringValue = line
             }
             if let num = event["done"] as? Int {
+              guard busy, num == sent, num > received else { continue }
               received = num
               do {
                 try diagnostics?.response(
@@ -132,7 +158,10 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
                 finish("诊断日志写入失败")
                 return
               }
-              if !line.isEmpty {
+              if calculatorMode {
+                await completeCommand(event)
+                if ended { return }
+              } else if !line.isEmpty {
                 if audioRequest { replyUntil = now + 2 }
                 last = line
                 captions += 1
@@ -152,6 +181,25 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
         print(error.localizedDescription)
       }
     }
+  }
+
+  @MainActor private func completeCommand(_ event: [String: Any]) async {
+    let command = CalculatorCommand(event: event, delta: line, request: sent)
+    var message = "等待清晰的计算指令"
+    if clipped || mic.speaking || !phrases.isEmpty {
+      message = "语音截断或有新输入，已跳过本条"
+    } else if let command {
+      do {
+        message = try await command.perform(on: calculator, execute: execute)
+        captions += 1
+      } catch { message = error.localizedDescription }
+    }
+    guard !ended else { return }
+    last = line.isEmpty ? message : line + "\n" + message
+    text.stringValue = last
+    do {
+      try diagnostics?.log("calculator", ["id": sent, "execute": execute, "outcome": message])
+    } catch { finish("诊断日志写入失败") }
   }
 
   @MainActor func startCapture() async throws {
@@ -183,7 +231,9 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     cfg.capturesAudio = false
     cfg.captureMicrophone = useMic
     let s = SCStream(filter: filter, configuration: cfg, delegate: self)
-    if !micCheck { try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main) }
+    if !micCheck && !calculatorMode {
+      try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: .main)
+    }
     if useMic { try s.addStreamOutput(self, type: .microphone, sampleHandlerQueue: .main) }
     stream = s
     if micCheck {
@@ -205,13 +255,14 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
       let recorder = Diagnostics()
       try recorder.start()
       diagnostics = recorder
-      try recorder.log("capture", ["mic": useMic, "width": cfg.width, "height": cfg.height])
+      try recorder.log("capture", ["mic": useMic, "source": source,
+        "width": calculatorMode ? 0 : cfg.width, "height": calculatorMode ? 0 : cfg.height])
     } catch {
       finish("无法创建本机诊断日志")
       return
     }
     begin = now
-    text.stringValue = "正在观察主屏幕…"
+    text.stringValue = calculatorMode ? "请说「打开计算器，然后计算八十九乘七十八等于多少」" : "正在观察主屏幕…"
     Task { @MainActor in
       while !ended {
         let seconds = Int(now - begin)
@@ -270,26 +321,30 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     guard !ended, !busy else { return }
     audioRequest = !phrases.isEmpty
     if !audioRequest && (mic.speaking || now < replyUntil) { return }
-    guard let image = audioRequest ? latest : pending else { return }
-    pending = nil
-    guard
-      let jpeg = NSBitmapImageRep(cgImage: image).representation(
+    var jpeg: Data?
+    if calculatorMode {
+      guard audioRequest else { return }
+    } else {
+      guard let image = audioRequest ? latest : pending else { return }
+      pending = nil
+      jpeg = NSBitmapImageRep(cgImage: image).representation(
         using: .jpeg, properties: [.compressionFactor: 0.74])
-    else { return }
+      guard jpeg != nil else { return }
+    }
     line = ""
     firstDelta = nil
     busy = true
     submitted = now
     sent += 1
-    var data = jpeg.base64EncodedData()
+    var data = jpeg?.base64EncodedData() ?? Data()
     let phrase = audioRequest ? phrases.removeFirst() : nil
-    var metadata: [String: Any] = [
-      "frame_age_ms": Int(1000 * (submitted - frameTime)), "mic_chunks": mic.chunks,
-    ]
+    var metadata: [String: Any] = ["mic_chunks": mic.chunks]
+    if jpeg != nil { metadata["frame_age_ms"] = Int(1000 * (submitted - frameTime)) }
     if let phrase {
-      data.append(32)
+      if jpeg != nil { data.append(32) }
       data.append(phrase.pcm.base64EncodedData())
-      metadata["split"] = phrase.pcm.count == 192000 ? "6s_limit" : "pause"
+      clipped = phrase.pcm.count == 192000
+      metadata["split"] = clipped ? "6s_limit" : "pause"
       metadata["queue_ms"] = Int(1000 * (submitted - phrase.end))
     }
     do {
@@ -326,7 +381,7 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     phrases.removeAll()
     stream?.stopCapture { _ in }
     try? input.fileHandleForWriting.close()
-    title.stringValue = "AntAct    ·    \(message)    ·    已描述 \(captions) 次"
+    title.stringValue = "AntAct    ·    \(message)    ·    已完成 \(captions) 次"
     text.stringValue = last.isEmpty ? message : last
     stop.title = "关闭"
     print(
@@ -342,6 +397,12 @@ struct CaptionApp {
     if CommandLine.arguments.contains("--expire") {
       try? Diagnostics.expire()
       return
+    }
+    let flags = Set(CommandLine.arguments)
+    if (flags.contains("--execute") && !flags.contains("--calculator"))
+      || (flags.contains("--calculator") && !flags.isDisjoint(with: ["--screen-only", "--check-mic"])) {
+      print("Use --calculator [--execute] without --screen-only or --check-mic")
+      exit(2)
     }
     let app = NSApplication.shared
     let delegate = Caption()
