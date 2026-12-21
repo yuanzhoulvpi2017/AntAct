@@ -6,9 +6,9 @@
 bash experiments/accessibility/demo.sh
 ```
 
-- B 就绪后可输入「打开时钟，切换到秒表」。打开应用后，Mac 重新读取当前窗口，再请 B 选择控件。核对每次提议后点击「确认执行」。
+- B 就绪后可输入「打开浏览器，搜索 B 站」或「打开时钟，切换到秒表」。明确的打开、网页搜索和可核对的普通按钮会自动执行。发送、删除、付款等敏感操作及无法判断风险的按钮需要点击「确认执行」。不合法的动作会被拦截。
 - A 就绪后可点「说一句」。勾选「连续聆听」再开麦，停顿约 800 ms 发送一句，单句上限 10 秒。只有勾选「带屏幕」才采集主屏，每 100 ms 最多更新一帧，随语音发送停顿时的最新一帧。
-- 新语音达到本地起声阈值或提交新文字时，立即撤销旧任务的执行资格。已经派发的按键无法撤销。环境噪声也可能触发中断。取消会停麦，退出会结束这次会话。
+- 在连续聆听模式下可以接着说「然后搜索 B 站」「改成 C 站」。只有识别出新指令、补充或停止时才中断旧任务。A 等待分句和转写期间 B 继续执行，已经派发的动作无法撤回。要立即中断并停麦，请点击「取消」。单独关闭麦克风不会取消 B。语音可能误识别，退出会结束这次会话。
 - 普通应用的启动名称取自 Mac 的本地化应用目录。指令需包含应用实际名称。控件按角色和名称读取，只有当前前台窗口中唯一、启用且支持 AXPress 的按钮类控件可选。未开放任意命令、任意输入、网页正文、菜单、列表或坐标点击。部分软件不暴露内部按钮。
 
 ## Ubuntu 部署
@@ -27,21 +27,43 @@ bash set-key.sh
 
 [AXSession.swift](AXSession.swift) 负责本地派发。A 使用 [observer.py](../screen_caption/observer.py) 转写原话，勾选屏幕时也根据最近任务概括界面。[B](agent_b/main.py) 在同一会话的 AgentState 中维护共享清单，通过 create_plan 给每版任务分配递增编号。每次更新推送最近 12 项到 Mac，A 可读取最近 3 项，B 每次规划读取任务状态摘要和上一条被中断任务的有效按键前缀。旧 B 的迟到回复或完成回执不会改变新任务。清单保留在当前会话，不会在重新启动后自动继续。
 
-B 只提议 OPEN、PRESS 或 WAIT。每个 PRESS 最多 12 个按键，每步复核前台进程、窗口与按钮，并记录 AX 调用成功回执。任务完成表示动作已派发，具体应用中的最终效果需要核对。打开应用后可以再规划一次，暂未实现任意多步跨页面自动循环。
+[AXTransport.swift](AXTransport.swift) 分开读取两条 SSH 管道。A 的语音编号与 B 的任务编号独立。A 的转写结果通过意图规则分流，[AXDialogue.swift](AXDialogue.swift) 管理当前目标与最近一次修改。
+
+| A 的事件 | 对 B 和共享计划的影响 |
+|---|---|
+| `WAIT` | 静音、没听清、简单应答等不建任务，不取消 B，也不重置 B 的超时。 |
+| `NEW` | 独立的新目标替换旧任务，旧结果和旧确认失效。 |
+| `APPEND` | Mac 把完整目标、原目标、新补充和上版编号发给 B。B 根据已完成步骤重新规划。共享计划保留版本和接手关系。 |
+| `STOP` | 明确说「停下」取消当前任务。连续聆听保持开启。 |
+
+比如 B1 正准备打开浏览器时，听到「嗯，好的」，B1 继续。听到「然后搜索 B 站」，B2 接手。如果浏览器已经打开，B2 只处理剩余的搜索。听到「改成 C 站」，下一版目标改为搜索 C 站。补充识别依赖明确的连接词和当前目标，复杂省略句可能需要重说。每次规划创建新的异步任务，沿用同一份 AgentScope 清单和模型连接。
+
+- `OPEN` 只能从本机应用候选里选择。「浏览器」由系统默认的 HTTPS 处理程序解析。指令包含后续操作时，打开后重新抓取前台窗口并再规划一次。
+- `SEARCH` 把原话中明确的搜索词交给默认浏览器，使用必应（cn.bing.com）。不需要前台按钮，不接受模型添加的词或网址，也不会自动点击结果。对搜索请求，Mac 无需采集控件列表或向 B 传递画面摘要。
+- `PRESS` 最多 12 个按键，每步复核前台进程、窗口与按钮，并记录 AX 调用成功回执。Mac 仅对能与指令核对的导航、选项切换和算式等自动执行。单纯识别到某个按钮不代表允许自动点击。
+- B 的 `WAIT` 表示本次规划没有可执行动作。B 的规划时限为 10.5 秒，Mac 在 15 秒未收到回复时使旧任务失效。任务完成表示动作已派发，具体应用中的最终效果仍需核对。暂未实现任意多步跨页面自动循环。
 
 语音和可选截图只发给 Ubuntu 的 A。B 会将指令文字、必要的上文、可选画面摘要、当前应用、匹配到的应用名、控件标签和进度信息发往 DeepSeek。自定义按钮名与画面摘要也可能包含敏感信息。录音、可选截图和诊断记录仅在 Mac 项目的 temp 下保存今天和昨天，沿用[清理规则](../screen_caption/README.md)。
 
 ## 测试
 
-在 Ubuntu 的 agent_b 目录执行 `.venv/bin/python -m unittest`，检查请求体与取消、接手、历史进度等逻辑。Mac 的本地协议测试与真实 B 接口测试如下。TestHandoff 默认只发合成指令。加 `--execute` 会打开计算器并重置当前算式，验证第二次按键后中断并重新发起 89×78，时钟仅预览。
+在 Ubuntu 的 agent_b 目录执行 `.venv/bin/python -m unittest`，检查请求体与取消、接手、历史进度等逻辑。在 experiments/screen_caption 目录执行 `../../.venv/bin/python -m unittest test_observer` 测试 A 的意图分流。Mac 的本地测试和真实 B 接口测试如下。带 `--live` 的两项会把合成文字发给 B，浏览器交给测试接收器模拟。TestHandoff 默认也只发合成指令。加 `--execute` 会打开计算器并重置当前算式，验证第二次按键后中断并重新发起 89×78，时钟仅预览。
 
 ```bash
 cd experiments/accessibility
 swiftc AXCatalog.swift TestAXCatalog.swift -o /tmp/antact-catalog
 /tmp/antact-catalog
+swiftc AXCatalog.swift AXTransport.swift TestAXTransport.swift -o /tmp/antact-transport
+/tmp/antact-transport
+/tmp/antact-transport --live
+swiftc AXCatalog.swift AXDialogue.swift AXTransport.swift TestAXDialogue.swift -o /tmp/antact-dialogue
+/tmp/antact-dialogue
+/tmp/antact-dialogue --live
 swiftc AXCatalog.swift AXTransport.swift TestHandoff.swift -o /tmp/antact-handoff
 /tmp/antact-handoff
 ```
+
+单独测试真实语音转写时先退出占用同一块 GPU 的浮窗，再从仓库根目录运行 `bash experiments/accessibility/smoke-observer.sh`。它发送 13 段合成语音给 A，逐句打印实际文本和意图，任何意图不匹配都会返回非零状态。它不会控制应用、录音或调用 B。短句「停一下」有被转写成「听一下」的情况，后者按 `WAIT` 处理。语音停止建议说「请取消当前任务」或「停止执行」。需要立即停止时请使用浮窗的取消按钮。
 
 ---
 

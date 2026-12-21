@@ -53,6 +53,127 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             main.validate({"plan": "OPEN 时钟"}, ctx)
 
+    def test_search_is_grounded_in_explicit_current_text(self):
+        for text, plan, expected in [
+            ("打开浏览器，搜索b站", "SEARCH B站", "SEARCH B站"),
+            ("对，打开浏览器，然后搜索 B 站。", "SEARCH b站", "SEARCH B站"),
+            ("然后搜索B站", "SEARCH B站", "SEARCH B站"),
+            ("打开浏览器，然后搜索B站", "SEARCH B站", "SEARCH B站"),
+            ("搜索 B 站", "SEARCH B站", "SEARCH B站"),
+            ("请在默认浏览器中搜索 Swift UI！", "SEARCH swiftUI", "SEARCH Swift UI"),
+            ("请帮我搜索一下“清明节”！", "SEARCH 清明节", "SEARCH 清明节"),
+            ("搜索 OpenAI API", "SEARCH openai api", "SEARCH OpenAI API"),
+        ]:
+            ctx = main.context({"text": text, "apps": [], "buttons": []})
+            self.assertEqual(main.validate({"plan": plan}, ctx), expected)
+        for text, plan in [
+            ("搜索星空", "SEARCH 星空图片"), ("搜索星空图片", "SEARCH 星空"),
+            ("不要搜索星空", "SEARCH 星空"), ("搜索星空，取消", "SEARCH 星空"),
+            ("星空", "SEARCH 星空"), ("打开浏览器", "SEARCH 星空"),
+            ("搜索 https://example.org", "SEARCH https://example.org"),
+            ("搜索 example.org", "SEARCH example.org"), ("搜索星空", "SEARCH 星空\n"),
+            ("搜索星空", "SEARCH 星空|点击"), ("搜索星空\n", "SEARCH 星空"),
+            ("搜索星空，然后打开第一条结果", "SEARCH 星空"),
+            ("搜索星空 改成太阳", "SEARCH 星空改成太阳"),
+            ("搜索星空", "OPEN 浏览器"), ("搜索星空", "PRESS 搜索"),
+            ("如何搜索星空", "SEARCH 星空"), ("不要打开浏览器", "OPEN 浏览器"),
+        ]:
+            ctx = main.context({"text": text, "apps": ["浏览器"], "buttons": ["搜索"],
+                                "scene": "搜索星空", "prior": "搜索星空"})
+            with self.assertRaises(ValueError, msg=text):
+                main.validate({"plan": plan}, ctx)
+
+    def test_search_correction(self):
+        ctx = main.context({"text": "搜索C站", "prior": "搜索B站", "update": "改成C站", "supersedes": 5})
+        self.assertEqual(main.validate({"plan": "SEARCH c 站"}, ctx), "SEARCH C站")
+        with self.assertRaises(ValueError):
+            main.validate({"plan": "SEARCH B站"}, ctx)
+        ctx["update"] = "先不要搜索"
+        with self.assertRaises(ValueError):
+            main.validate({"plan": "SEARCH C站"}, ctx)
+
+    async def test_heartbeat_and_handoff(self):
+        out, requests = asyncio.Queue(), asyncio.Queue()
+        seen, cancelled = [], []
+
+        async def mock(model, req, history):
+            seen.append((main.context(req), history))
+            if req["id"] == 1:
+                try:
+                    await asyncio.sleep(3)
+                except asyncio.CancelledError:
+                    cancelled.append(req["id"])
+                    return "SEARCH B站"
+            return "SEARCH C站"
+
+        async def send(**event):
+            await requests.put(json.dumps(event))
+
+        async def next_event():
+            return await asyncio.wait_for(out.get(), timeout=2)
+
+        with patch.object(main, "propose", mock):
+            worker = asyncio.create_task(main.serve(None, requests.get, out.put_nowait))
+            await send(id=1, text="搜索B站", update="")
+            self.assertEqual((await next_event())["tasks"][-1]["state"], "planning")
+            await send(id=2, text=" WAIT ")
+            await send(id=3, text=" ")
+            await send(id=4, text="搜索B站", update="WAIT", supersedes=1)
+            await send(id=5, text="搜索错误", supersedes=999)
+            self.assertIn("error", await next_event())
+            self.assertEqual(cancelled, [])
+            await send(id=6, text="搜索C站", prior="搜索B站", update="改成C站", supersedes=1)
+            self.assertEqual((await next_event())["tasks"][0]["state"], "interrupted")
+            tasks = (await next_event())["tasks"]
+            self.assertEqual([t["id"] for t in tasks], [1, 6])
+            self.assertEqual(tasks[1]["supersedes"], 1)
+            self.assertEqual(tasks[1]["update"], "改成C站")
+            self.assertEqual((await next_event())["tasks"][-1]["state"], "proposed")
+            self.assertEqual((await next_event())["plan"], "SEARCH C站")
+            await send(id=6, receipt="started")
+            self.assertEqual((await next_event())["tasks"][-1]["state"], "running")
+            await send(id=7, text="WAIT")
+            await send(id=6, receipt="completed")
+            self.assertEqual((await next_event())["tasks"][-1]["state"], "completed")
+            await requests.put("")
+            await worker
+        self.assertEqual(cancelled, [1])
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[1][0]["supersedes"], 1)
+        self.assertEqual(seen[1][1][-1]["state"], "interrupted")
+
+    def test_open_browser_needs_current_candidate(self):
+        for apps in [[], ["浏览器"], ["浏览器", "浏览器"]]:
+            ctx = main.context({"text": "打开浏览器", "apps": apps})
+            if len(apps) == 1:
+                self.assertEqual(main.validate({"plan": "OPEN 浏览器"}, ctx), "OPEN 浏览器")
+            else:
+                with self.assertRaises(ValueError):
+                    main.validate({"plan": "OPEN 浏览器"}, ctx)
+
+    async def test_total_deadline_includes_slow_cancellation(self):
+        rows = iter(['{"id":1,"text":"搜索太阳"}', ""])
+        events = []
+        late = asyncio.Event()
+
+        async def readline():
+            return next(rows)
+
+        async def mock(*args):
+            try:
+                await asyncio.sleep(2)
+            except asyncio.CancelledError:
+                await late.wait()
+                return "SEARCH 太阳"
+
+        with patch.object(main, "propose", mock), patch.object(main, "PLAN_TIMEOUT", 0.01):
+            await asyncio.wait_for(main.serve(None, readline, events.append), 0.5)
+            late.set()
+            await asyncio.sleep(0)
+        self.assertIn("超时", events[-1]["error"])
+        self.assertEqual(events[-2]["tasks"][-1]["state"], "failed")
+        self.assertFalse(any("plan" in e for e in events))
+
     async def test_cancel(self):
         events, started, cancelled = [], asyncio.Queue(), []
         queue = asyncio.Queue()
@@ -106,7 +227,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             await expect(["running"])
             await send(id=1, receipt="completed")
             await expect(["completed"])
-            await send(id=2, text="继续", after_open=True)
+            await send(id=2, text="继续", after_open=True, supersedes=1)
             await expect(["completed", "planning"])
             await expect(["completed", "proposed"])
             self.assertEqual((await out.get())["plan"], "PRESS 甲|乙")
@@ -121,7 +242,8 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             await queue.put("")
             await worker
         self.assertTrue(out.empty())
-        self.assertEqual(seen[-1], [{"id": 1, "state": "completed", "action": "OPEN", "steps_done": 0}])
+        self.assertEqual(seen[-1], [{"id": 1, "state": "completed", "action": "OPEN",
+                                    "steps_done": 0, "update": "", "supersedes": 0}])
 
     def test_max_tasks_and_failures(self):
         out = []
@@ -145,7 +267,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             board.proposed({"plan": "PRESS 8|9|乘"})
             for step in steps:
                 board.receipt({"id": 1, "receipt": "step", "detail": step})
-            board.create_plan({"id": 2, "text": "改口"})
+            board.create_plan({"id": 2, "text": "改口", "supersedes": 1})
             self.assertEqual(board.history()[-1].get("confirmed_steps"), expected)
             self.assertNotIn("private", str(board.history()))
             board.create_plan({"id": 3, "text": "新任务"})

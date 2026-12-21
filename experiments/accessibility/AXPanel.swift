@@ -19,6 +19,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   var windowID: CGWindowID { CGWindowID(clamping: panel.windowNumber) }
 
   private var listening = false
+  var pendingSpeech = false { didSet { refreshControls() } }
   private var busy = false
   private var confirmation = false
   private let panel: ActionWindow
@@ -120,7 +121,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     continuousToggle.state = .off
     continuousToggle.target = self
     continuousToggle.action = #selector(changeMode)
-    continuousToggle.toolTip = "勾选后点击开始聆听，直到手动停止。每次操作仍需确认。"
+    continuousToggle.toolTip = "持续收音，收到新要求才会打断。说「停止执行」可以取消任务。"
     add(continuousToggle, 18, 69, 100, 22)
     screenToggle.state = .off
     screenToggle.toolTip = "开启后，每句语音会附带停顿时的主屏画面，自动排除本浮窗。"
@@ -132,7 +133,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     button(confirm, #selector(approve), 477, 64, 109)
     confirm.bezelColor = .systemTeal
     let notice = NSTextField(wrappingLabelWithString:
-      "语音和可选主屏画面经 SSH 发往 Ubuntu。记录在本机 temp 保留两天。\n指令文字、画面摘要、应用名和按钮名发往 DeepSeek。操作需手动确认。")
+      "打开应用、必应搜索和普通按钮自动执行。高风险或不确定的操作需确认。\n语音和可选主屏发往 Ubuntu，指令、界面摘要和控件名发往 DeepSeek。本机记录保留两天。")
     notice.font = .systemFont(ofSize: 12)
     notice.textColor = .secondaryLabelColor
     add(notice, 20, 11, 560, 42)
@@ -145,10 +146,10 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   /// Render plans and completed steps independently. A proposal is never an execution receipt.
   func updateTasks(_ tasks: [[String: Any]]) {
     let states: [String: (String, NSColor)] = [
-      "planning": ("规划中", .systemBlue), "proposed": ("待确认", .systemYellow),
+      "planning": ("规划中", .systemBlue), "proposed": ("已提议", .systemYellow),
       "running": ("执行中", teal), "completed": ("已完成", .systemGreen),
       "interrupted": ("已中断", .systemOrange), "failed": ("失败", .systemRed),
-      "wait": ("等待中", .secondaryLabelColor),
+      "wait": ("无操作", .secondaryLabelColor),
     ]
     let recent = tasks.suffix(12)
     let content = NSMutableAttributedString()
@@ -170,10 +171,14 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
       let steps = task["steps"] as? [String] ?? []
       if content.length > 0 { append("\n\n", .clear) }
       append("#\(id)   \(status)    ", color, .semibold)
+      if let previous = task["supersedes"] as? Int, previous > 0 {
+        append("接手 #\(previous)    ", .secondaryLabelColor)
+      }
       append(line(task["text"] as? String ?? ""), .labelColor, .medium)
       if !plan.isEmpty && plan != "WAIT" && (key != "completed" || steps.isEmpty) {
         let action: String
         if plan.hasPrefix("OPEN ") { action = "打开「" + plan.dropFirst(5) + "」" }
+        else if plan.hasPrefix("SEARCH ") { action = "搜索「" + plan.dropFirst(7) + "」" }
         else if plan.hasPrefix("PRESS ") {
           action = "按下 " + plan.dropFirst(6).replacingOccurrences(of: "|", with: " → ")
         } else { action = plan }
@@ -194,6 +199,12 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     guard taskList.string != content.string else { return }
     taskList.textStorage?.setAttributedString(content)
     taskList.scrollRangeToVisible(NSRange(location: content.length, length: 0))
+  }
+
+  func updateMic(listening: Bool, note: String? = nil) {
+    self.listening = listening
+    refreshControls()
+    if let note { hint.stringValue = note }
   }
 
   func update(status: String, heard: String, detail: String, confirmation: Bool,
@@ -227,7 +238,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     send.title = interrupt ? "打断并提交" : "提交"
     mic.isEnabled = ready || listening
     mic.title = listening ? (continuous ? "停止聆听" : "停止录音") :
-      (continuous ? "开始聆听" : (interrupt ? "语音改口" : "说一句"))
+      (continuous ? "开始聆听" : (interrupt ? "语音补充" : "说一句"))
     mic.bezelColor = listening ? .systemRed : nil
     continuousToggle.isEnabled = !listening
     screenToggle.isEnabled = !listening
@@ -236,7 +247,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     } else {
       hint.stringValue = interrupt ? "可用新指令打断" : "说一句后自动停麦"
     }
-    cancel.isHidden = !interrupt && !listening
+    cancel.isHidden = !interrupt && !listening && !pendingSpeech
     confirm.isHidden = !confirmation
     confirm.isEnabled = ready && confirmation && !busy && (!listening || continuous)
   }

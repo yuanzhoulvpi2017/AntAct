@@ -17,6 +17,7 @@ final class AXTransport {
   let peer: Peer
   private let child = Process(), input = Pipe(), output = Pipe()
   private let writer = DispatchQueue(label: "dev.antact.ax.stdin")
+  private let reader = DispatchQueue(label: "dev.antact.ax.stdout")
   private var closed = false
 
   init(_ peer: Peer) { self.peer = peer }
@@ -29,18 +30,37 @@ final class AXTransport {
     child.standardOutput = output
     child.standardError = FileHandle.nullDevice
     try child.run()
-    Task {
-      do {
-        for try await line in output.fileHandleForReading.bytes.lines {
-          if closed { return }
-          let prefix = peer == .observer ? "ANTACT " : ""
-          guard line.hasPrefix(prefix),
-            let obj = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(prefix.count).utf8))
+    readEvents(from: output.fileHandleForReading, receive)
+  }
+
+  // FileHandle.bytes can serialize blocking pipe reads across handles on macOS.
+  // Give each peer its own reader. Only complete lines may reach the UI.
+  func readEvents(from handle: FileHandle, _ receive: @escaping @MainActor ([String: Any]) -> Void) {
+    let prefix = Data((peer == .observer ? "ANTACT " : "").utf8)
+    reader.async { [weak self] in
+      var pending = Data()
+      var buffer = [UInt8](repeating: 0, count: 16_384)
+      let fd = handle.fileDescriptor
+      while true {
+        let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+        if count < 0 && errno == EINTR { continue }
+        guard count > 0 else { break }
+        pending.append(contentsOf: buffer.prefix(count))
+        while let end = pending.firstIndex(of: 10) {
+          let line = pending[..<end]
+          pending.removeSubrange(...end)
+          guard line.starts(with: prefix),
+            let obj = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(prefix.count)))
               as? [String: Any] else { continue }
-          receive(obj)
+          DispatchQueue.main.async { [weak self] in
+            if self?.closed == false { receive(obj) }
+          }
         }
-      } catch {}
-      if !closed { receive(["offline": true]) }
+        if pending.count > 2_500_000 { break }
+      }
+      DispatchQueue.main.async { [weak self] in
+        if self?.closed == false { receive(["offline": true]) }
+      }
     }
   }
 
