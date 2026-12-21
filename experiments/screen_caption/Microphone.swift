@@ -12,6 +12,13 @@ final class Microphone {
   private var speech = Data()
   private var loud = 0
   private var quiet = 0
+  var onVoiceStart: () -> Void = {}
+  let maxBytes: Int
+
+  init(maxSeconds: Int = 6) {
+    precondition(maxSeconds > 0)
+    maxBytes = 32_000 * maxSeconds
+  }
   // A suffix of a clipped voice command must not become a new command.
   var discardClippedTail = false
   private var discarding = false
@@ -87,11 +94,12 @@ final class Microphone {
         guard loud >= 2 else { continue }
         speech = preRoll
         preRoll = Data()
+        onVoiceStart()
       } else {
         speech.append(block)
       }
       quiet = voiced ? 0 : quiet + 1
-      if quiet >= 8 || speech.count >= 60 * bytes {
+      if quiet >= 8 || speech.count >= maxBytes {
         discarding = discardClippedTail && quiet < 8
         onPhrase(speech)
         speech = Data()

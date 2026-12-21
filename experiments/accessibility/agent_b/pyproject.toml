@@ -1,0 +1,14 @@
+[project]
+name = "antact-agent-b"
+version = "0.1.0"
+description = "AgentScope planner for observed macOS controls"
+requires-python = ">=3.12,<3.13"
+dependencies = ["agentscope==2.0.13"]
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true

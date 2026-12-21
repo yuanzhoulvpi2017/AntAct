@@ -8,3 +8,9 @@ __pycache__/
 
 # Private Mac screen and voice diagnostics
 /temp/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+deepseek.env
