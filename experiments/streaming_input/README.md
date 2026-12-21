@@ -6,16 +6,14 @@
 
 ## Ubuntu 复现
 
-实测使用 Ubuntu 24.04.4 LTS x86_64、RTX 3090 24 GiB、驱动 595.112.07、Python 3.12.14、uv 0.12.10、vLLM 0.29.0、PyTorch 2.13.0、Transformers 5.17.0。依赖快照见 [requirements.txt](requirements.txt)。仅在可信的本地模型目录上使用，加载时启用 `trust_remote_code`。
+实测使用 Ubuntu 24.04.4 LTS x86_64、RTX 3090 24 GiB、驱动 595.112.07、Python 3.12.14、uv 0.12.10、vLLM 0.29.0、PyTorch 2.13.0、Transformers 5.17.0。项目根目录的 [pyproject.toml](../../pyproject.toml) 声明直接依赖和清华 PyPI 镜像，[uv.lock](../../uv.lock) 锁定 Linux x86_64、Python 3.12 的完整环境。[requirements.txt](requirements.txt) 仅保留为首次实验的版本快照。仅在可信的本地模型目录上使用，加载时启用 `trust_remote_code`。
 
 已有 Ubuntu 主机的仓库位于 `~/project/AntAct`，模型位于 `~/skydive-mini/model`。项目根目录的 `.venv` 和三段 WAV 已准备好，可直接跳到运行步骤。新环境在仓库根目录执行以下命令。
 
 ```bash
 # 当前 Ubuntu 使用 ~/miniconda3/bin/uv
 export PATH="$HOME/miniconda3/bin:$PATH"
-uv venv --python 3.12.14
-uv pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  -r experiments/streaming_input/requirements.txt
+uv sync --locked --python 3.12.14
 uv pip check
 ```
 
