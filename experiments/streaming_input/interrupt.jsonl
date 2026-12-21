@@ -1,0 +1,64 @@
+{"ms": 6.52, "event": "prepare", "chunk": 1}
+{"ms": 17040.32, "event": "submit", "chunk": 1}
+{"ms": 17041.97, "event": "accepted", "chunk": 1}
+{"ms": 17183.25, "event": "delta", "chunk": 1, "text": "本轮"}
+{"ms": 17217.11, "event": "delta", "chunk": 1, "text": "编号"}
+{"ms": 17241.52, "event": "delta", "chunk": 1, "text": "甲"}
+{"ms": 17264.71, "event": "delta", "chunk": 1, "text": "，"}
+{"ms": 17288.2, "event": "delta", "chunk": 1, "text": "当前"}
+{"ms": 17311.31, "event": "delta", "chunk": 1, "text": "图片"}
+{"ms": 17334.24, "event": "delta", "chunk": 1, "text": "颜色"}
+{"ms": 17358.44, "event": "delta", "chunk": 1, "text": "为"}
+{"ms": 17381.38, "event": "delta", "chunk": 1, "text": "红色"}
+{"ms": 17381.44, "event": "prepare", "chunk": 2}
+{"ms": 17399.71, "event": "submit", "chunk": 2}
+{"ms": 17400.17, "event": "accepted", "chunk": 2}
+{"ms": 17404.47, "event": "delta", "chunk": 1, "text": "，"}
+{"ms": 17427.52, "event": "end", "chunk": 1, "reason": "stop", "stop_reason": "antact_new_input"}
+{"ms": 17513.3, "event": "delta", "chunk": 2, "text": "<think>"}
+{"ms": 17537.18, "event": "delta", "chunk": 2, "text": "\n\n"}
+{"ms": 17562.42, "event": "delta", "chunk": 2, "text": "本轮"}
+{"ms": 17588.31, "event": "delta", "chunk": 2, "text": "编号"}
+{"ms": 17611.32, "event": "delta", "chunk": 2, "text": "乙"}
+{"ms": 17634.18, "event": "delta", "chunk": 2, "text": "，"}
+{"ms": 17657.94, "event": "delta", "chunk": 2, "text": "当前"}
+{"ms": 17680.95, "event": "delta", "chunk": 2, "text": "图片"}
+{"ms": 17703.3, "event": "delta", "chunk": 2, "text": "颜色"}
+{"ms": 17726.42, "event": "delta", "chunk": 2, "text": "为"}
+{"ms": 17750.27, "event": "delta", "chunk": 2, "text": "蓝色"}
+{"ms": 17750.33, "event": "prepare", "chunk": 3}
+{"ms": 17768.09, "event": "submit", "chunk": 3}
+{"ms": 17768.54, "event": "accepted", "chunk": 3}
+{"ms": 17773.96, "event": "delta", "chunk": 2, "text": "，"}
+{"ms": 17797.06, "event": "end", "chunk": 2, "reason": "stop", "stop_reason": "antact_new_input"}
+{"ms": 17879.31, "event": "delta", "chunk": 3, "text": "<think>"}
+{"ms": 17907.61, "event": "delta", "chunk": 3, "text": "\n\n"}
+{"ms": 17930.74, "event": "delta", "chunk": 3, "text": "本轮"}
+{"ms": 17954.16, "event": "delta", "chunk": 3, "text": "编号"}
+{"ms": 17977.34, "event": "delta", "chunk": 3, "text": "丙"}
+{"ms": 18000.75, "event": "delta", "chunk": 3, "text": "，"}
+{"ms": 18024.69, "event": "delta", "chunk": 3, "text": "当前"}
+{"ms": 18047.95, "event": "delta", "chunk": 3, "text": "图片"}
+{"ms": 18071.66, "event": "delta", "chunk": 3, "text": "颜色"}
+{"ms": 18094.56, "event": "delta", "chunk": 3, "text": "为"}
+{"ms": 18117.41, "event": "delta", "chunk": 3, "text": "黄色"}
+{"ms": 18140.96, "event": "delta", "chunk": 3, "text": "，"}
+{"ms": 18164.03, "event": "delta", "chunk": 3, "text": "当前"}
+{"ms": 18187.1, "event": "delta", "chunk": 3, "text": "录音"}
+{"ms": 18210.34, "event": "delta", "chunk": 3, "text": "中的"}
+{"ms": 18233.58, "event": "delta", "chunk": 3, "text": "见面"}
+{"ms": 18257.41, "event": "delta", "chunk": 3, "text": "地点"}
+{"ms": 18280.4, "event": "delta", "chunk": 3, "text": "是"}
+{"ms": 18303.35, "event": "delta", "chunk": 3, "text": "咖啡"}
+{"ms": 18326.46, "event": "delta", "chunk": 3, "text": "厅"}
+{"ms": 18349.5, "event": "delta", "chunk": 3, "text": "。"}
+{"ms": 18372.25, "event": "delta", "chunk": 3, "text": "第一"}
+{"ms": 18395.31, "event": "delta", "chunk": 3, "text": "轮"}
+{"ms": 18418.2, "event": "delta", "chunk": 3, "text": "的"}
+{"ms": 18441.83, "event": "delta", "chunk": 3, "text": "暗"}
+{"ms": 18465.93, "event": "delta", "chunk": 3, "text": "号"}
+{"ms": 18488.91, "event": "delta", "chunk": 3, "text": "是"}
+{"ms": 18511.66, "event": "delta", "chunk": 3, "text": "山"}
+{"ms": 18534.65, "event": "delta", "chunk": 3, "text": "茶"}
+{"ms": 18558.48, "event": "delta", "chunk": 3, "text": "。"}
+{"ms": 18603.6, "event": "end", "chunk": 3, "reason": "stop", "stop_reason": null}

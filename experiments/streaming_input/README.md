@@ -57,3 +57,36 @@ bash experiments/streaming_input/run.sh --model ~/skydive-mini/model
 两次追加都发生在上一轮仍有文字输出时。vLLM 0.29.0 的 `v1/core/sched/scheduler.py` 在 `add_request` 中把追加内容放进 `streaming_queue`，在 `_handle_stopped_request` 中取出，再通过 `_update_request_as_session` 追加多模态特征和提示词。本次观察到上一轮结束后才返回下一轮的文字。
 
 这验证了同一请求内分轮追加多模态输入、保留上下文和增量输出。实验使用完整短录音和聊天模板，未验证连续麦克风 PCM、逐帧视觉更新、无限长会话或用新输入即时打断当前解码，也没有调用 MiniCPM 的原生 Listen/Speak 接口。
+
+## 解码途中切换输入
+
+原版保留为默认的 `--scheduler native`。新增两组对照都关闭异步调度和推测解码，仍使用 AsyncLLM 接收异步输入。为了让旧回答有足够的文本可观察，这两组在看到当前图片的颜色后才准备下一份输入。两次实验依次运行，每次都单独加载和释放模型。
+
+```bash
+# 在项目根目录，按上文选择空闲 GPU
+.venv/bin/python experiments/streaming_input/test_interrupt.py -v
+bash experiments/streaming_input/run.sh --model ~/skydive-mini/model --scheduler sync
+bash experiments/streaming_input/run.sh --model ~/skydive-mini/model --scheduler interrupt
+```
+
+[InterruptScheduler](interrupt_scheduler.py) 通过 `AsyncEngineArgs.scheduler_cls` 注入，只改一个解码回调。下列路径均相对于 vLLM 0.29.0 安装目录。
+
+1. `v1/engine/async_llm.py` 的 `_add_streaming_input_request` 继续负责接收输入。运行中到达的更新由 `v1/core/sched/scheduler.py` 的 `add_request` 放入原有队列。
+2. 每步采样后，`_update_request_with_output` 先保留原版停止检查。如果下一份输入已经排队，当前段提前结束，返回 `stop_reason=antact_new_input`。队首为输入结束标记时继续生成最后一段。
+3. 当前步新采样的 token 尚未写入 KV。对该步不发送文字，移除它可能刚生成的块哈希，然后交给原版 `_handle_stopped_request` 和 `_update_request_as_session`。后者保留已计算的输出、重定位新多模态特征并将同一请求重新入队。
+4. `v1/engine/output_processor.py` 沿用分段结束事件切换输出状态。客户端应将被打断的片段视为未完成草稿，已经发出的字符仍然可见。
+
+该版本在采样步之间切换回答，不会中断执行中的 GPU 内核，也不会在同一段文字里无缝插入新证据。适用于有明确改口意图的更新。连续音频帧如果全部触发切换，可能让回答始终无法完成。生产接入前需要在输入侧决定哪些更新值得打断，并处理突发排队、上下文上限和过期动作。自定义调度器使用 vLLM 私有接口，暂限当前固定版本、单序列、普通文本采样配置。
+
+### 3090 同步调度对照
+
+每个配置跑一条三轮会话。以下时间均从前端 `accepted` 算起，单位为毫秒。两份日志包含每一次增量，计时不含本轮输入预处理。正文从“本轮”开始计，新颜色是第一条能直接核对图片是否更新的证据。
+
+| 配置与更新 | 旧段结束 | 新段首个增量 | 新段首段正文 | 新编号 | 新颜色 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [原版同步](sync.jsonl) 甲到乙 | 214.43 | 300.01 | 300.01 | 348.83 | 489.77 |
+| 原版同步 乙到丙 | 210.59 | 290.57 | 290.57 | 345.63 | 482.91 |
+| [提前切换](interrupt.jsonl) 甲到乙 | 27.35 | 113.13 | 162.25 | 211.15 | 350.10 |
+| 提前切换 乙到丙 | 28.52 | 110.77 | 162.20 | 208.80 | 348.87 |
+
+提前切换时，甲、乙均在颜色之后、地点之前中止。乙正确给出新编号和蓝色。丙给出黄色、咖啡厅和暗号山茶。乙的地点没有输出，因此这次没有验证第二轮对语音地点的识别。乙和丙均出现了额外的 `<think>` 和换行，日志原样保留，原因尚未确认。样本量只有两次切换，结果不能外推到任意语速或持续输入负载。
