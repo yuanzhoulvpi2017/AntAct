@@ -25,12 +25,14 @@ struct AudioTest {
       try feed(100, tone: false)
       precondition(lengths.isEmpty)
       try feed(120, tone: true)
-      try feed(80, tone: false)
+      try feed(60, tone: false)
+      precondition(lengths.isEmpty && mic.speaking)
+      try feed(40, tone: false)
       precondition(lengths.count == 1 && !mic.speaking)
       try feed(2800, tone: true)
       try feed(100, tone: false)
       precondition(lengths.count == 6 && lengths.max() == 60 && !mic.speaking)
-      precondition((319...320).contains(mic.chunks))
+      precondition((321...322).contains(mic.chunks))
       print("PASS", hz, mic.chunks, lengths)
     }
   }

@@ -20,7 +20,10 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
   private let useMic = !CommandLine.arguments.contains("--screen-only")
   private let mic = Microphone()
   private var latest: CGImage?
-  private var phrases: [Data] = []
+  private var phrases: [(pcm: Data, end: Double)] = []
+  private var diagnostics: Diagnostics?
+  private var firstDelta: Int?
+  private var frameTime = 0.0
   private var replyUntil = 0.0
   private var audioRequest = false
   private let start = NSButton(title: "开始", target: nil, action: nil)
@@ -69,7 +72,7 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
       return
     }
     title.stringValue = "AntAct    ·    " + source + "    ·    未采集"
-    text.stringValue = "点击开始后通过 SSH 发送到 Ubuntu，持续到你停止。"
+    text.stringValue = "点击开始后通过 SSH 发送到 Ubuntu。截图、语音与回复保存在本机项目 temp，保留今天和昨天。"
     stop.title = "退出"
     start.frame = NSRect(x: 350, y: 84, width: 86, height: 32)
     start.target = self
@@ -116,11 +119,19 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
           if let event = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
             if event["ready"] != nil { try await startCapture() }
             if let delta = event["delta"] as? String {
+              if firstDelta == nil { firstDelta = Int(1000 * (now - submitted)) }
               line += delta
               text.stringValue = line
             }
             if let num = event["done"] as? Int {
               received = num
+              do {
+                try diagnostics?.response(
+                  event, text: line, rtt: Int(1000 * (now - submitted)), first: firstDelta)
+              } catch {
+                finish("诊断日志写入失败")
+                return
+              }
               if !line.isEmpty {
                 if audioRequest { replyUntil = now + 2 }
                 last = line
@@ -190,6 +201,15 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
       try await Task.sleep(nanoseconds: 1_000_000_000)
     }
     if ended { return }
+    do {
+      let recorder = Diagnostics()
+      try recorder.start()
+      diagnostics = recorder
+      try recorder.log("capture", ["mic": useMic, "width": cfg.width, "height": cfg.height])
+    } catch {
+      finish("无法创建本机诊断日志")
+      return
+    }
     begin = now
     text.stringValue = "正在观察主屏幕…"
     Task { @MainActor in
@@ -224,7 +244,7 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
             finish("语音队列已满，已停止")
             return
           }
-          phrases.append(pcm)
+          phrases.append((pcm, now))
           sendLatest()
         }
       } catch { finish("麦克风音频转换失败") }
@@ -240,6 +260,7 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
     let ci = CIImage(cvPixelBuffer: buffer)
     pending = context.createCGImage(ci, from: ci.extent)
     latest = pending
+    frameTime = now
     frames += 1
     sendLatest()
   }
@@ -256,13 +277,26 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
         using: .jpeg, properties: [.compressionFactor: 0.74])
     else { return }
     line = ""
+    firstDelta = nil
     busy = true
     submitted = now
     sent += 1
     var data = jpeg.base64EncodedData()
-    if audioRequest {
+    let phrase = audioRequest ? phrases.removeFirst() : nil
+    var metadata: [String: Any] = [
+      "frame_age_ms": Int(1000 * (submitted - frameTime)), "mic_chunks": mic.chunks,
+    ]
+    if let phrase {
       data.append(32)
-      data.append(phrases.removeFirst().base64EncodedData())
+      data.append(phrase.pcm.base64EncodedData())
+      metadata["split"] = phrase.pcm.count == 192000 ? "6s_limit" : "pause"
+      metadata["queue_ms"] = Int(1000 * (submitted - phrase.end))
+    }
+    do {
+      try diagnostics?.request(sent, image: jpeg, pcm: phrase?.pcm, metadata: metadata)
+    } catch {
+      finish("无法保存请求，已停止")
+      return
     }
     data.append(10)
     let handle = input.fileHandleForWriting
@@ -280,6 +314,13 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
   private func finish(_ message: String) {
     guard !ended else { return }
     ended = true
+    try? diagnostics?.log(
+      "stop",
+      [
+        "reason": message, "mic_chunks": mic.chunks, "sent": sent,
+        "received": received, "frames": frames, "partial_text": busy ? line : "",
+      ])
+    diagnostics = nil
     pending = nil
     latest = nil
     phrases.removeAll()
@@ -298,6 +339,10 @@ final class Caption: NSObject, NSApplicationDelegate, SCStreamOutput, SCStreamDe
 @main
 struct CaptionApp {
   @MainActor static func main() {
+    if CommandLine.arguments.contains("--expire") {
+      try? Diagnostics.expire()
+      return
+    }
     let app = NSApplication.shared
     let delegate = Caption()
     app.setActivationPolicy(.accessory)

@@ -68,7 +68,7 @@ final class Microphone {
         }
         return sqrt(energy / 1600)
       }
-      let voiced = rms >= 0.006
+      let voiced = rms >= 0.003
       if !speaking {
         preRoll.append(block)
         if preRoll.count > 5 * bytes { preRoll.removeFirst(bytes) }
@@ -80,7 +80,7 @@ final class Microphone {
         speech.append(block)
       }
       quiet = voiced ? 0 : quiet + 1
-      if quiet >= 5 || speech.count >= 60 * bytes {
+      if quiet >= 8 || speech.count >= 60 * bytes {
         onPhrase(speech)
         speech = Data()
         quiet = 0

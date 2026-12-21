@@ -5,3 +5,6 @@
 __pycache__/
 /experiments/streaming_input/fixtures/
 /experiments/streaming_input/*.log
+
+# Private Mac screen and voice diagnostics
+/temp/

@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 
 import numpy as np
+import torch
+from silero_vad import get_speech_timestamps, load_silero_vad
 from PIL import Image, ImageChops
 from vllm import AsyncEngineArgs, SamplingParams
 from vllm.sampling_params import RequestOutputKind
@@ -44,6 +46,22 @@ def decode_packet(line):
         return im.convert("RGB"), audio
 
 
+def check_speech(model, audio):
+    # Keep the original pauses. Only amplify quiet clips, never attenuate.
+    peak = float(np.max(np.abs(audio)))
+    gain = min(10.0, max(1.0, 0.65 / max(peak, 1e-6)))
+    audio = audio * gain
+    spans = get_speech_timestamps(
+        torch.from_numpy(audio),
+        model,
+        sampling_rate=16000,
+        min_speech_duration_ms=180,
+        speech_pad_ms=0,
+    )
+    speech_ms = round(sum(x["end"] - x["start"] for x in spans) / 16)
+    return audio, dict(speech_ms=speech_ms, gain=round(gain, 2), peak=round(peak, 5))
+
+
 async def describe(engine, seq, previous, frame, emit, audio=None):
     images = [frame] if previous is None else [previous, frame]
     tag = "(<image>./</image>)\n"
@@ -63,7 +81,7 @@ async def describe(engine, seq, previous, frame, emit, audio=None):
             + "(<audio>./</audio>)\n"
             + (
                 "听用户的语音。如果在提问，结合当前屏幕简短回答。否则简要转述用户说的话。"
-                "听不清请回答没听清，不要猜。限40字。"
+                "直接输出简短中文，限40字。"
             )
         )
     prompt = engine.get_tokenizer().apply_chat_template(
@@ -115,7 +133,9 @@ async def main():
         sample = await describe(engine, 0, red, blue, False)
         if not sample.strip():
             raise RuntimeError("Empty warmup")
+        vad = None
         if "--mic" in sys.argv:
+            vad = load_silero_vad()
             await describe(
                 engine, -1, None, blue, False, np.zeros(16000, dtype=np.float32)
             )
@@ -127,6 +147,19 @@ async def main():
                 break
             frame, audio = decode_packet(line)
             start = time.monotonic()
+            metrics = {}
+            if audio is not None:
+                if vad is None:
+                    raise ValueError("Unexpected microphone input")
+                audio, metrics = check_speech(vad, audio)
+                if not metrics["speech_ms"]:
+                    send(
+                        done=seq,
+                        ms=round((time.monotonic() - start) * 1000),
+                        skipped="no_speech",
+                        **metrics,
+                    )
+                    continue
             if previous is not None and previous.size != frame.size:
                 previous = None
             if audio is None and previous is not None:
@@ -139,7 +172,7 @@ async def main():
                     continue
             await describe(engine, seq, previous, frame, True, audio)
             previous = frame
-            send(done=seq, ms=round((time.monotonic() - start) * 1000))
+            send(done=seq, ms=round((time.monotonic() - start) * 1000), **metrics)
     finally:
         engine.shutdown()
 
