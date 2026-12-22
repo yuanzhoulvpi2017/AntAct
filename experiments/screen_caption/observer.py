@@ -31,7 +31,8 @@ WAIT 没有新要求，或只是咨询、否定新动作、犹豫、引用、闲
 “先别停，接着干”→ WAIT
 “我在想要不要打开日历”→ WAIT
 “他说让我搜一下”→ WAIT
-“这要怎么操作”→ WAIT"""
+“这要怎么操作”→ WAIT
+参考语义，独立操作选NEW，接上文补充或改口选APPEND，打断旧任务选STOP，其他一律WAIT。"""
 
 
 async def infer(engine, request_id, system, content, media, choices=None):
