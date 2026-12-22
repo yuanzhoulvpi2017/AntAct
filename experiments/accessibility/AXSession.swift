@@ -8,8 +8,15 @@ final class AXSession: NSObject, NSApplicationDelegate {
   private let a = AXTransport(.observer), b = AXTransport(.planner)
   private var aReady = false, bReady = false
   private var listening = false, generation = 0, seq = 0
-  private var inputs: [[String: Any]] = []
-  private var observing: Int?
+  private struct Input {
+    let id: Int
+    let payload: [String: Any]
+    var speech: AXSpeech?
+    var partial = false
+  }
+  private var recording: AXSpeech?
+  private var inputs: [Input] = []
+  private var observing: Input?
   private var pendingScene: Int?
   private var dialogue = AXDialogue()
   private var revision: Int { dialogue.revision }
@@ -29,8 +36,12 @@ final class AXSession: NSObject, NSApplicationDelegate {
     panel.onConfirm = { [weak self] in self?.execute(automatic: false) }
     panel.onText = { [weak self] text in self?.submit(text) }
     panel.onMic = { [weak self] in self?.toggleMic() }
-    recorder.onVoiceStart = { [weak self] in self?.panel.status("正在听") }
-    recorder.onPhrase = { [weak self] pcm, jpeg in self?.spoken(pcm, jpeg) }
+    recorder.onVoiceStart = { [weak self] in
+      guard let self, self.listening else { return }
+      self.recording = AXSpeech(self.seq + 1)
+      self.panel.status("正在听")
+    }
+    recorder.onAudio = { [weak self] pcm, jpeg, final in self?.spoken(pcm, jpeg, final: final) }
     recorder.onError = { [weak self] error in self?.micError(error) }
     panel.show()
     do {
@@ -85,12 +96,14 @@ final class AXSession: NSObject, NSApplicationDelegate {
   private func stopMic() {
     generation += 1
     listening = false
+    recording = nil
     recorder.stop()
     controls()
   }
 
   private func discardInputs() {
     observerDeadline?.cancel()
+    recording?.invalidate()
     inputs.removeAll()
     observing = nil
     if pendingScene != nil { revoke() }
@@ -121,38 +134,65 @@ final class AXSession: NSObject, NSApplicationDelegate {
     // A later typed command takes priority over speech still awaiting transcription.
     discardInputs()
     seq += 1
-    inputs.append(["id": seq, "text": text])
+    inputs.append(Input(id: seq, payload: ["text": text]))
     observeNext()
   }
 
-  private func spoken(_ pcm: Data, _ jpeg: Data?) {
-    guard listening else { return }
-    if !panel.continuous { stopMic() }
-    guard inputs.count < 4 else { micError("语音积压，请稍后重试"); return }
+  private func spoken(_ pcm: Data, _ jpeg: Data?, final: Bool) {
+    guard listening, let speech = recording else { return }
+    if final {
+      recording = nil
+      if !panel.continuous { stopMic() }
+    }
+    guard !speech.failed else { return }
+    guard inputs.count < 4 else {
+      speech.invalidate()
+      panel.status("未下发", "语音积压，请稍后重试")
+      return
+    }
     seq += 1
     do {
-      try log().request(seq, image: jpeg, pcm: pcm, metadata: ["mode": "observer", "task": revision])
-      var message: [String: Any] = ["id": seq, "audio": pcm.base64EncodedString()]
+      try log().request(seq, image: jpeg, pcm: pcm, metadata: [
+        "mode": "observer", "task": revision, "utterance": speech.firstID, "partial": !final
+      ])
+      var message: [String: Any] = ["audio": pcm.base64EncodedString()]
       message["image"] = jpeg?.base64EncodedString()
-      inputs.append(message)
+      inputs.append(Input(id: seq, payload: message, speech: speech, partial: !final))
       observeNext()
     } catch { micError("录音保存失败") }
   }
 
   private func observeNext() {
-    guard observing == nil, !inputs.isEmpty else { controls(); return }
-    var message = inputs.removeFirst()
-    guard let id = message["id"] as? Int else { return }
-    observing = id
+    guard observing == nil else { controls(); return }
+    inputs.removeAll { $0.speech?.failed == true }
+    guard !inputs.isEmpty else { controls(); return }
+    let input = inputs.removeFirst()
+    let id = input.id
+    observing = input
+    var message = input.payload
+    message["id"] = id
+    if input.partial {
+      message["partial"] = true
+    } else if let speech = input.speech, !speech.prefix.isEmpty {
+      message["prefix"] = speech.prefix
+    }
     message["goal"] = dialogue.goal
     message["tasks"] = Array(tasks.suffix(3))
     controls()
-    panel.status(message["text"] == nil ? "听写中" : "理解中", transient: true)
+    if input.partial { panel.status("正在听") }
+    else { panel.status(input.speech == nil ? "理解中" : "听写中", transient: true) }
     do { try a.send(message) }
-    catch { observing = nil; panel.status("未下发", "A 连接失败"); observeNext(); return }
+    catch {
+      input.speech?.invalidate()
+      observing = nil
+      panel.status("未下发", "A 连接失败")
+      observeNext()
+      return
+    }
     observerDeadline = Task {
       do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
-      guard observing == id else { return }
+      guard observing?.id == id else { return }
+      input.speech?.invalidate()
       observing = nil
       if pendingScene == id { revoke() }
       panel.status("未下发", "A 超时")
@@ -168,14 +208,15 @@ final class AXSession: NSObject, NSApplicationDelegate {
       return
     }
     if event["ready"] as? Bool == true {
-      aReady = event["protocol"] as? Int == 2
+      aReady = event["protocol"] as? Int == 2 && event["segmented"] as? Bool == true
       controls()
       panel.status(aReady ? "已就绪" : "需同步 Ubuntu")
       return
     }
-    guard let id = event["id"] as? Int, id == observing else { return }
+    guard let id = event["id"] as? Int, let input = observing, id == input.id else { return }
     let intent = event["intent"] as? String ?? "WAIT"
     if event["heard"] != nil {
+      guard !input.partial else { return }
       // A has identified an instruction. Fence B1 before the optional visual summary.
       if intent == "NEW" || intent == "APPEND" {
         revoke()
@@ -189,6 +230,13 @@ final class AXSession: NSObject, NSApplicationDelegate {
     pendingScene = nil
     defer { observeNext() }
     try? log().log("observer", event)
+    if input.partial {
+      guard input.speech?.failed == false else { return }
+      if input.speech?.append(event) != true {
+        panel.status("未下发", "长句有一段未听清或过长，请停顿后重说")
+      }
+      return
+    }
     let text = event["text"] as? String ?? ""
     var next = dialogue
     switch next.accept(text, intent: intent) {

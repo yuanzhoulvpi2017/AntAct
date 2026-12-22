@@ -6,6 +6,53 @@ import observer
 
 
 class ObserverTest(unittest.IsolatedAsyncioTestCase):
+    async def test_route_only_after_final_segment(self):
+        def speech(*_):
+            return None, {"speech_ms": 1000}
+
+        def no_event(**event):
+            self.fail(f"Unexpected early dispatch {event}")
+
+        audio = base64.b64encode(bytes(320000))
+        with (
+            patch.object(observer, "transcribe", side_effect=["打开天气", "看北京", "算了先别打开"]),
+            patch.object(observer, "classify", return_value="WAIT") as route,
+        ):
+            prefix = ""
+            for i in (1, 2):
+                packet = dict(id=i, audio=audio, partial=True, image="unused")
+                r = await observer.observe(None, None, speech, packet, no_event)
+                self.assertTrue(r["partial"])
+                self.assertEqual(r["intent"], "WAIT")
+                route.assert_not_called()
+                prefix += r["text"]
+            packet = dict(id=3, audio=audio, prefix=prefix)
+            r = await observer.observe(None, None, speech, packet, no_event)
+            route.assert_awaited_once_with(None, 3, "打开天气看北京算了先别打开", packet)
+            self.assertEqual(r["intent"], "WAIT")
+
+    async def test_invalid_ending_never_routes_prefix(self):
+        for ms, text in [(0, "无声"), (200, ""), (200, "<|SOA|>"), (200, "字" * 1024)]:
+            with (
+                patch.object(observer, "transcribe", return_value=text),
+                patch.object(observer, "classify") as route,
+            ):
+                packet = dict(id=3, audio=base64.b64encode(bytes(3200)), prefix="打开天气")
+                r = await observer.observe(None, None, lambda *_: (None, {"speech_ms": ms}), packet, None)
+                self.assertEqual(r["intent"], "WAIT")
+                self.assertIn("error", r)
+                route.assert_not_called()
+
+    async def test_segment_protocol_bounds(self):
+        for packet in [
+            dict(partial=True, text="打开"),
+            dict(partial=True, prefix="打开"),
+            dict(prefix="字" * 1025),
+            dict(partial=True, audio=base64.b64encode(bytes(323200))),
+        ]:
+            with self.assertRaises(ValueError):
+                await observer.observe(None, None, None, dict(id=1, **packet), None)
+
     async def test_model_decides_even_if_words_overlap(self):
         text = "我想了解停止播放的操作"
         for route in observer.ROUTES:

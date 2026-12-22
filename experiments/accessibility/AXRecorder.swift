@@ -9,7 +9,7 @@ final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
   SCStreamOutput, SCStreamDelegate
 {
   var onVoiceStart: () -> Void = {}
-  var onPhrase: (Data, Data?) -> Void = { _, _ in }
+  var onAudio: (Data, Data?, Bool) -> Void = { _, _, _ in }
   var onError: (String) -> Void = { _ in }
 
   private struct Failure: LocalizedError {
@@ -49,8 +49,8 @@ final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
       session.addOutput(output)
       output.setSampleBufferDelegate(self, queue: .main)
       let mic = Microphone(maxSeconds: 10)
-      mic.discardClippedTail = true
       mic.onVoiceStart = { [weak self] in self?.onVoiceStart() }
+      mic.onSegment = { [weak self] pcm in self?.onAudio(pcm, nil, false) }
       self.mic = mic
       self.output = output
       self.session = session
@@ -124,15 +124,11 @@ final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
       do {
         try mic.accept(sample) { pcm in
           guard output === self.output else { return }
-          guard pcm.count < mic.maxBytes else {
-            fail("语音达到 10 秒上限，本句未发送。请分句重试。")
-            return
-          }
           guard screen == nil || latestJPEG != nil else {
             fail("未能取得主屏画面，本句未发送。")
             return
           }
-          onPhrase(pcm, latestJPEG)
+          onAudio(pcm, latestJPEG, true)
         }
       } catch { fail("麦克风音频转换失败") }
     }

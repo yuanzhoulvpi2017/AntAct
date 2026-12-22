@@ -4,6 +4,19 @@ import Foundation
 @main
 struct TestAXDialogue {
   @MainActor static func main() async throws {
+    let long = AXSpeech(1)
+    let part: [String: Any] = ["partial": true, "intent": "WAIT", "text": "打开天气"]
+    precondition(long.append(part))
+    precondition(long.append(["partial": true, "intent": "WAIT", "text": "看一下"]))
+    precondition(long.prefix == "打开天气看一下")
+    let next = AXSpeech(4)
+    long.invalidate()
+    precondition(!long.append(part) && long.failed && next.prefix.isEmpty)
+    precondition(!next.append(["intent": "NEW", "text": "打开天气"]))
+    precondition(next.failed && !next.append(part))
+    precondition(!AXSpeech(5).append(["partial": true, "intent": "WAIT", "text": ""]))
+    precondition(!AXSpeech(6).append(["partial": true, "intent": "WAIT",
+      "text": String(repeating: "字", count: 1025)]))
     var flow = AXDialogue()
     precondition(flow.accept("改一下", intent: "APPEND") == .ignore)
     precondition(flow.accept("打开天气", intent: "NEW") == .plan)

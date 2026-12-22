@@ -13,6 +13,8 @@ final class Microphone {
   private var loud = 0
   private var quiet = 0
   var onVoiceStart: () -> Void = {}
+  // Opt in to streaming one utterance. Only onPhrase closes it after silence.
+  var onSegment: ((Data) -> Void)?
   let maxBytes: Int
 
   init(maxSeconds: Int = 6) {
@@ -28,6 +30,32 @@ final class Microphone {
   var speaking: Bool { !speech.isEmpty }
 
   enum Failure: Error { case invalidFormat, conversion }
+
+  private func level(_ block: Data) -> Double {
+    block.withUnsafeBytes { raw in
+      let energy = raw.bindMemory(to: Int16.self).reduce(0.0) { sum, v in
+        let x = Double(v) / 32768
+        return sum + x * x
+      }
+      return sqrt(energy / 1600)
+    }
+  }
+
+  // Prefer a quiet boundary. Retain enough audio for a meaningful final
+  // segment even if the end-of-speech pause has already started.
+  private func split() -> Data {
+    let frames = speech.count / bytes
+    var cut = frames * 4 / 5
+    var lowest = Double.infinity
+    for i in (frames * 7 / 10)..<(frames * 85 / 100) {
+      let start = speech.startIndex + i * bytes
+      let volume = level(speech[start..<(start + bytes)])
+      if volume <= lowest { lowest = volume; cut = i + 1 }
+    }
+    let part = Data(speech.prefix(cut * bytes))
+    speech = Data(speech.dropFirst(part.count))
+    return part
+  }
 
   func accept(_ sample: CMSampleBuffer, onPhrase: (Data) -> Void) throws {
     guard let desc = sample.formatDescription,
@@ -71,13 +99,7 @@ final class Microphone {
       let block = Data(samples.prefix(bytes))
       samples.removeFirst(bytes)
       chunks += 1
-      rms = block.withUnsafeBytes { raw in
-        let energy = raw.bindMemory(to: Int16.self).reduce(0.0) { sum, v in
-          let x = Double(v) / 32768
-          return sum + x * x
-        }
-        return sqrt(energy / 1600)
-      }
+      rms = level(block)
       let voiced = rms >= 0.003
       if discarding {
         quiet = voiced ? 0 : quiet + 1
@@ -99,7 +121,9 @@ final class Microphone {
         speech.append(block)
       }
       quiet = voiced ? 0 : quiet + 1
-      if quiet >= 8 || speech.count >= maxBytes {
+      if quiet < 8, speech.count >= maxBytes, let onSegment {
+        onSegment(split())
+      } else if quiet >= 8 || speech.count >= maxBytes {
         discarding = discardClippedTail && quiet < 8
         onPhrase(speech)
         speech = Data()

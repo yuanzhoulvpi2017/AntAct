@@ -1,5 +1,27 @@
 import Foundation
 
+/// Each utterance owns its transcript, including while later audio is queued.
+/// A missing part invalidates the whole command, never just its prefix.
+final class AXSpeech {
+  let firstID: Int
+  private(set) var prefix = ""
+  private(set) var failed = false
+
+  init(_ firstID: Int) { self.firstID = firstID }
+
+  func invalidate() { failed = true }
+
+  func append(_ event: [String: Any]) -> Bool {
+    guard !failed, event["partial"] as? Bool == true,
+      event["intent"] as? String == "WAIT", event["error"] == nil,
+      let text = event["text"] as? String, !text.isEmpty, !text.contains("<|"),
+      prefix.unicodeScalars.count + text.unicodeScalars.count <= 1024
+    else { invalidate(); return false }
+    prefix += text
+    return true
+  }
+}
+
 /// Only A decides intent. The Mac assigns monotonically increasing execution
 /// leases and preserves the exact words; B resolves references from the plan.
 struct AXDialogue {

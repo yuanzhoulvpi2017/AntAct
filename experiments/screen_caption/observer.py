@@ -94,9 +94,15 @@ async def classify(engine, seq, text, packet):
 async def observe(engine, vad, check_speech, packet, send):
     seq = packet["id"]
     metrics = {}
+    partial = packet.get("partial", False)
+    prefix = packet.get("prefix", "")
+    if not isinstance(partial, bool) or not isinstance(prefix, str) or len(prefix) > 1024:
+        raise ValueError("Invalid speech metadata")
+    if partial and prefix:
+        raise ValueError("Only the final segment can carry the transcript")
     if "text" in packet:
         text = packet["text"]
-        if not isinstance(text, str) or not 0 < len(text) <= 1024 or "audio" in packet:
+        if partial or prefix or not isinstance(text, str) or not 0 < len(text) <= 1024 or "audio" in packet:
             raise ValueError("Invalid typed input")
     else:
         raw = base64.b64decode(packet["audio"], validate=True)
@@ -105,8 +111,20 @@ async def observe(engine, vad, check_speech, packet, send):
         audio = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
         _, metrics = check_speech(vad, audio)
         if not metrics["speech_ms"]:
+            if prefix:
+                return dict(text="", intent="WAIT", error="长句结尾未听清，请重说", **metrics)
             return dict(text="", intent="WAIT", skipped="no_speech", **metrics)
         text = await transcribe(engine, seq, audio)
+        # The Mac serializes segments and owns the transcript. Never route a
+        # fragment, even if it sounds like a complete instruction on its own.
+        if partial:
+            return dict(partial=True, text=text, intent="WAIT", **metrics)
+        if prefix:
+            if not text.strip() or "<|" in text or "<|" in prefix:
+                return dict(text="", intent="WAIT", error="长句未听清，请重说", **metrics)
+            text = prefix + text
+            if len(text) > 1024:
+                return dict(text="", intent="WAIT", error="指令超过 1024 字，请分句", **metrics)
     decision = await classify(engine, seq, text, packet)
     scene = ""
     if decision in ("NEW", "APPEND") and packet.get("image"):
@@ -131,7 +149,7 @@ async def observe(engine, vad, check_speech, packet, send):
 
 async def serve(engine, vad, check_speech, send):
     await transcribe(engine, 0, np.zeros(16000, dtype=np.float32))
-    send(ready=True, mode="observer", protocol=2)
+    send(ready=True, mode="observer", protocol=2, segmented=True)
     while line := await asyncio.to_thread(sys.stdin.buffer.readline, 2500000):
         seq = None
         try:
