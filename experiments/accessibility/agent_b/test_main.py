@@ -19,7 +19,9 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
     async def test_real_tool_schemas_and_receipts(self):
         events = []
         board = main.Board(events.append)
-        turn = board.start(request(1))
+        previous = board.start(request(1, "上轮的独立任务"))
+        previous.update("completed", "已完成旧任务")
+        turn = board.start(request(2))
         calls = [
             ("read_plan", {}),
             ("revise_plan", {"steps": ["open_app"], "continue_from": 0}),
@@ -92,10 +94,13 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
                 },
             )
             self.assertEqual(received[0]["thinking"], {"type": "disabled"})
+            payload = json.dumps(received[0]["messages"], ensure_ascii=False)
+            self.assertIn("上轮的独立任务", payload)
+            self.assertNotIn("NEW", payload)
             self.assertEqual(events[-1].get("tool"), "open_app", events[-1])
             self.assertFalse(job.done())
             self.assertEqual(turn.meta["state"], "running")
-            turn.receipt({"id": 1, "call": 1, "receipt": "result", "ok": True, "detail": "Mac 回执"})
+            turn.receipt({"id": 2, "call": 1, "receipt": "result", "ok": True, "detail": "Mac 回执"})
             await asyncio.wait_for(job, 3)
             self.assertEqual(turn.meta["state"], "completed")
             self.assertIn("Mac 回执", json.dumps(received[-1]["messages"], ensure_ascii=False))
