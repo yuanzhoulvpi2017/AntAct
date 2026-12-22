@@ -16,6 +16,28 @@ private extension NSColor {
   }
 }
 
+/// Keep native checkbox interaction and accessibility. The selected recording
+/// mode must stay legible even while the capture session locks both switches.
+private final class ModeToggle: NSButton {
+  override func draw(_ dirtyRect: NSRect) {
+    let on = state == .on
+    let track = NSRect(x: bounds.maxX - 26, y: bounds.midY - 7, width: 26, height: 14)
+    let attributes: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+      .foregroundColor: NSColor(on ? 0xE4F7F1 : 0xBDC5D2)
+    ]
+    let text = title as NSString
+    let size = text.size(withAttributes: attributes)
+    text.draw(at: NSPoint(x: track.minX - 7 - ceil(size.width), y: floor(bounds.midY - size.height / 2)),
+              withAttributes: attributes)
+    NSColor(on ? 0x6DE3C3 : 0x414958).withAlphaComponent(isHighlighted ? 0.7 : 1).setFill()
+    NSBezierPath(roundedRect: track, xRadius: 7, yRadius: 7).fill()
+    NSColor(on ? 0x163731 : 0xD5DBE5).setFill()
+    NSBezierPath(ovalIn: NSRect(x: track.minX + (on ? 14 : 2), y: track.minY + 2,
+                               width: 10, height: 10)).fill()
+  }
+}
+
 @MainActor
 final class AXPanel: NSObject, NSTextFieldDelegate {
   var onText: (String) -> Void = { _ in }
@@ -31,7 +53,8 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   private let root = Canvas()
   private let input = Canvas(), entry = NSTextField()
   private let send = NSButton(), mic = NSButton(), cancel = NSButton(), confirm = NSButton()
-  private let screenToggle = NSButton(), continuousToggle = NSButton()
+  private let screenToggle = ModeToggle(), continuousToggle = ModeToggle()
+  private let modeLock = NSImageView()
   private let left = Canvas(), right = Canvas()
   private let leftScroll = NSScrollView(), rightScroll = NSScrollView()
   private let alert = Canvas()
@@ -127,25 +150,31 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     root.wantsLayer = true
     root.layer?.backgroundColor = panel.backgroundColor.cgColor
     root.layer?.cornerRadius = 16
-    let logo = add(root, Canvas(), 12, 8, 24, 24, NSColor(0x203D3B), 7)
-    icon(logo, "waveform", 3, 3, 18, teal)
-    label(root, "AntAct", 42, 9, 68, 16, ink, .bold)
-    clock = label(root, AXTimeline.timestamp(Date()), 112, 12, 82, 12, muted, .medium, mono: true)
+    let header: CGFloat = 36
+    let logo = add(root, Canvas(), 12, 7, 22, 22, NSColor(0x203D3B), 7)
+    icon(logo, "waveform", 2, 2, 18, teal)
+    label(root, "AntAct", 39, 8, 58, 15, ink, .bold)
+    add(root, Canvas(), 103, 12, 1, 12, line)
+    clock = label(root, AXTimeline.timestamp(Date()), 113, 10, 74, 12, muted, .medium, mono: true)
+    clock.toolTip = "本地时间"
+    modeLock.image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: "聆听时设置已锁定")
+    modeLock.contentTintColor = dim
+    modeLock.toolTip = "停止聆听后可修改设置"
+    add(root, modeLock, width - 247, 11, 14, 14)
     for (i, toggle) in [continuousToggle, screenToggle].enumerated() {
       toggle.setButtonType(.switch)
       toggle.title = i == 0 ? "连续聆听" : "带屏幕"
-      toggle.font = .systemFont(ofSize: 13, weight: .medium)
       toggle.target = self
       toggle.action = #selector(changeMode)
-      add(root, toggle, width - 226 + CGFloat(i) * 94, 8, 92, 24)
+      add(root, toggle, width - (i == 0 ? 229 : 126), 4, i == 0 ? 86 : 74, 28)
     }
-    add(root, Canvas(), width - 48, 12, 1, 16, line)
+    add(root, Canvas(), width - 39, 11, 1, 14, line)
     let close = NSButton()
-    button(root, close, "", "xmark", width - 41, 5, 32, muted, .clear, #selector(quit))
+    button(root, close, "", "xmark", width - 35, 3, 30, muted, .clear, #selector(quit))
     close.setAccessibilityLabel("退出")
     close.toolTip = "退出"
     for isA in [true, false] {
-      let box = add(root, Canvas(), isA ? 10 : 18 + col, 40, col, height - 98, card, 11)
+      let box = add(root, Canvas(), isA ? 10 : 18 + col, header, col, height - header - 58, card, 11)
       box.layer?.borderColor = NSColor(0x292F3A).cgColor
       box.layer?.borderWidth = 1
       icon(box, isA ? "text.bubble" : "checklist", 12, 9, 18, isA ? teal : violet)
@@ -343,8 +372,11 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     mic.isEnabled = ready || listening
     mic.title = listening ? "停止聆听" : (continuous ? "开始聆听" : "说一句")
     mic.contentTintColor = listening ? red : teal
-    continuousToggle.isEnabled = !listening
-    screenToggle.isEnabled = !listening
+    modeLock.isHidden = !listening
+    for toggle in [continuousToggle, screenToggle] {
+      toggle.isEnabled = !listening
+      toggle.toolTip = listening ? modeLock.toolTip : nil
+    }
     cancel.isHidden = !active && !listening
     let trailing = cancel.isHidden ? send : cancel
     entry.frame.size.width = max(0, trailing.frame.minX - entry.frame.minX - 8)
