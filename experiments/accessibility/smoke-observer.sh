@@ -24,11 +24,21 @@ with open(sys.argv[1]) as source:
     for index, line in enumerate(source, 1):
         print(json.dumps(dict(id=index, audio=line.strip(), goal=goals[index-1]), ensure_ascii=False))
 PY
+cat >> "$tmp/packets" <<'JSON'
+{"id":14,"goal":"在B站搜索旅行","text":"先别停，继续做刚才的"}
+{"id":15,"goal":"在B站搜索旅行","text":"别搜了"}
+{"id":16,"goal":"在B站搜索旅行","text":"搜索取消订单的流程"}
+{"id":17,"goal":"在B站搜索旅行","text":"把刚才要搜的换成春天"}
+{"id":18,"goal":"在B站搜索旅行","text":"他刚才说打开浏览器"}
+{"id":19,"goal":"在B站搜索旅行","text":"我想知道怎么打开计算器"}
+{"id":20,"goal":"","text":"打开浏览器，进入B站，然后搜索编程教程"}
+JSON
 ssh -T -o BatchMode=yes ubuntu 'cd ~/project/AntAct && bash experiments/screen_caption/worker.sh --observer' \
   < "$tmp/packets" > "$tmp/events"
 python3 - "$tmp/events" <<'PY'
 import json, sys
 expected = "NEW NEW WAIT APPEND APPEND STOP NEW APPEND STOP STOP STOP STOP WAIT".split()
+expected += "WAIT STOP NEW APPEND WAIT WAIT NEW".split()
 seen = {}
 with open(sys.argv[1]) as stream:
     for line in stream:
@@ -40,7 +50,7 @@ with open(sys.argv[1]) as stream:
             seen[n] = item.get("intent")
             print(n, item.get("text", ""), seen[n], "expected", expected[n-1], item["ms"], "ms")
 if len(seen) != len(expected):
-    sys.exit("Missing speech responses")
+    sys.exit("Missing A responses")
 matches = sum(seen[n] == desired for n, desired in enumerate(expected, 1))
 print("Matching intents", matches, "/", len(expected))
 if matches != len(expected):

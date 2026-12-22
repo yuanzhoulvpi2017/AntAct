@@ -1,9 +1,19 @@
 import AppKit
 
-// Allow the text field to take keyboard focus without activating AntAct.
 private final class ActionWindow: NSPanel {
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
+}
+
+private final class Canvas: NSView {
+  override var isFlipped: Bool { true }
+}
+
+private extension NSColor {
+  convenience init(_ rgb: Int) {
+    self.init(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
+              blue: CGFloat(rgb & 255) / 255, alpha: 1)
+  }
 }
 
 @MainActor
@@ -13,38 +23,98 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   var onConfirm: () -> Void = {}
   var onCancel: () -> Void = {}
   var onQuit: () -> Void = {}
-  var ready = true { didSet { refreshControls() } }
   var continuous: Bool { continuousToggle.state == .on }
   var withScreen: Bool { screenToggle.state == .on }
   var windowID: CGWindowID { CGWindowID(clamping: panel.windowNumber) }
-
-  private var listening = false
-  var pendingSpeech = false { didSet { refreshControls() } }
-  private var busy = false
-  private var confirmation = false
+  private var ready = false, listening = false, active = false
   private let panel: ActionWindow
-  private let state = NSTextField(labelWithString: "")
+  private let root = Canvas()
   private let entry = NSTextField()
-  private let send = NSButton(title: "提交", target: nil, action: nil)
-  private let mic = NSButton(title: "说一句", target: nil, action: nil)
-  private let continuousToggle = NSButton(checkboxWithTitle: "连续聆听", target: nil, action: nil)
-  private let screenToggle = NSButton(checkboxWithTitle: "带屏幕", target: nil, action: nil)
-  private let hint = NSTextField(labelWithString: "")
-  private let confirm = NSButton(title: "确认执行", target: nil, action: nil)
-  private let cancel = NSButton(title: "取消", target: nil, action: nil)
-  private let report = NSTextView()
-  private let taskSummary = NSTextField(labelWithString: "")
-  private let taskList = NSTextView()
-  private let teal = NSColor(calibratedRed: 0.46, green: 0.92, blue: 0.82, alpha: 1)
+  private let send = NSButton(), mic = NSButton(), cancel = NSButton(), confirm = NSButton()
+  private let screenToggle = NSButton(), continuousToggle = NSButton()
+  private let left = Canvas(), right = Canvas()
+  private let leftScroll = NSScrollView(), rightScroll = NSScrollView()
+  private let alert = Canvas()
+  private var note: NSTextField!, leftState: NSTextField!, rightState: NSTextField!, elapsed: NSTextField!
+  private let ink = NSColor(0xF3F5FA), muted = NSColor(0xA2AAB9), dim = NSColor(0x8792A5)
+  private let teal = NSColor(0x6DE3C3), violet = NSColor(0xBAACFF), amber = NSColor(0xF9C57C)
+  private let red = NSColor(0xFF9397), card = NSColor(0x1C2029), line = NSColor(0x313642)
+  private let start = ProcessInfo.processInfo.systemUptime
+  private var timeline = AXTimeline()
+  private var timer: Timer?
+  private var aConnected = false
+  private var lastStatus = ""
+  private var second: Int { Int(ProcessInfo.processInfo.systemUptime - start) }
+  private let width: CGFloat, col: CGFloat, height: CGFloat
+
+  @discardableResult
+  private func add<T: NSView>(_ parent: NSView, _ view: T, _ x: CGFloat, _ y: CGFloat,
+      _ w: CGFloat, _ h: CGFloat, _ fill: NSColor? = nil, _ radius: CGFloat = 0) -> T {
+    view.frame = NSRect(x: x, y: y, width: w, height: h)
+    if let fill {
+      view.wantsLayer = true
+      view.layer?.backgroundColor = fill.cgColor
+      view.layer?.cornerRadius = radius
+      view.layer?.cornerCurve = .continuous
+    }
+    parent.addSubview(view)
+    return view
+  }
+
+  @discardableResult
+  private func label(_ parent: NSView, _ text: String, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat,
+    _ size: CGFloat, _ color: NSColor, _ weight: NSFont.Weight = .regular,
+    align: NSTextAlignment = .left, lines: Int = 1, mono: Bool = false) -> NSTextField {
+    let field = NSTextField(labelWithString: text)
+    field.font = mono ? .monospacedDigitSystemFont(ofSize: size, weight: weight) :
+      .systemFont(ofSize: size, weight: weight)
+    field.textColor = color
+    field.alignment = align
+    field.maximumNumberOfLines = lines
+    field.lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
+    field.cell?.wraps = lines > 1
+    field.toolTip = text.isEmpty ? nil : text
+    let h = lines == 1 ? ceil(size + 6) : min(CGFloat(lines) * ceil(size + 6),
+      ceil(field.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: w, height: 500)).height) + 2)
+    return add(parent, field, x, y, w, h)
+  }
+
+  private func icon(_ view: NSView, _ name: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat,
+                    _ color: NSColor) {
+    let image = NSImageView()
+    image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+    image.symbolConfiguration = .init(pointSize: size - 2, weight: .medium)
+    image.contentTintColor = color
+    add(view, image, x, y, size, size)
+  }
+
+  private func button(_ parent: NSView, _ view: NSButton, _ title: String, _ symbol: String,
+                      _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ color: NSColor,
+                      _ fill: NSColor, _ action: Selector) {
+    view.isBordered = false
+    view.setButtonType(.momentaryChange)
+    view.font = .systemFont(ofSize: 13, weight: .semibold)
+    view.title = title
+    view.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+    view.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+    view.imageHugsTitle = true
+    view.imageScaling = .scaleProportionallyDown
+    view.contentTintColor = color
+    view.target = self
+    view.action = action
+    add(parent, view, x, y, w, 34, fill, 9)
+  }
 
   override init() {
     let area = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
-    panel = ActionWindow(
-      contentRect: NSRect(x: area.midX - 300, y: area.minY + 32, width: 600, height: 454),
-      styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+    width = min(872, area.width - 24)
+    col = floor((width - 48) / 2)
+    height = min(532, area.height - 24)
+    panel = ActionWindow(contentRect: NSRect(x: area.midX - width / 2, y: area.minY + 18,
+      width: width, height: height), styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
       backing: .buffered, defer: false)
     super.init()
-    panel.title = "AntAct · 辅助功能"
+    panel.title = "AntAct"
     panel.titleVisibility = .hidden
     panel.titlebarAppearsTransparent = true
     panel.becomesKeyOnlyIfNeeded = true
@@ -53,209 +123,214 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     panel.level = .floating
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     panel.appearance = NSAppearance(named: .darkAqua)
-    panel.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.09, blue: 0.14, alpha: 0.98)
-
-    func add(_ view: NSView, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
-      view.frame = NSRect(x: x, y: y, width: w, height: h)
-      panel.contentView?.addSubview(view)
-    }
-    func button(_ view: NSButton, _ action: Selector, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat) {
-      view.target = self
-      view.action = action
-      view.bezelStyle = .rounded
-      view.keyEquivalent = ""
-      add(view, x, y, w, 32)
-    }
-    func scrollingText(_ view: NSTextView, _ label: String, _ y: CGFloat, _ h: CGFloat) {
-      let scroll = NSScrollView()
-      add(scroll, 20, y, 560, h)
+    panel.backgroundColor = NSColor(0x12151C)
+    panel.contentView = root
+    root.frame = NSRect(x: 0, y: 0, width: width, height: height)
+    root.wantsLayer = true
+    root.layer?.backgroundColor = panel.backgroundColor.cgColor
+    root.layer?.cornerRadius = 16
+    let logo = add(root, Canvas(), 20, 15, 30, 30, NSColor(0x203D3B), 9)
+    icon(logo, "waveform", 4, 4, 22, teal)
+    label(root, "AntAct", 59, 17, 102, 19, ink, .bold)
+    elapsed = label(root, "00:00", width - 161, 21, 80, 13, muted, .medium, align: .right, mono: true)
+    add(root, Canvas(), width - 66, 20, 1, 19, line)
+    let close = NSButton()
+    button(root, close, "", "xmark", width - 56, 13, 36, muted, .clear, #selector(quit))
+    close.setAccessibilityLabel("退出")
+    close.toolTip = "退出"
+    for isA in [true, false] {
+      let box = add(root, Canvas(), isA ? 18 : 30 + col, 60, col, height - 183, card, 16)
+      box.layer?.borderColor = NSColor(0x292F3A).cgColor
+      box.layer?.borderWidth = 1
+      let accent = isA ? teal : violet
+      let tag = add(box, Canvas(), 16, 15, 26, 26, accent.withAlphaComponent(0.12), 8)
+      label(tag, isA ? "A" : "B", 0, 4, 26, 14, accent, .bold, align: .center)
+      label(box, isA ? "观察时间线" : "共享计划", 50, 17, 140, 16, ink, .semibold)
+      let state = label(box, "", col - 166, 20, 147, 12, muted, .medium, align: .right)
+      if isA { leftState = state } else { rightState = state }
+      add(box, Canvas(), 16, 55, col - 32, 1, line)
+      let scroll = isA ? leftScroll : rightScroll
+      add(box, scroll, 2, 60, col - 4, box.bounds.height - 70)
       scroll.drawsBackground = false
       scroll.hasVerticalScroller = true
       scroll.autohidesScrollers = true
-      view.setAccessibilityLabel(label)
-      view.drawsBackground = false
-      view.isEditable = false
-      view.isSelectable = false
-      view.isVerticallyResizable = true
-      view.isHorizontallyResizable = false
-      view.frame = scroll.contentView.bounds
-      view.autoresizingMask = [.width]
-      view.textContainer?.widthTracksTextView = true
-      view.textContainer?.lineFragmentPadding = 0
-      scroll.documentView = view
+      scroll.scrollerStyle = .overlay
+      scroll.documentView = isA ? left : right
     }
 
-    let brand = NSTextField(labelWithString: "AntAct   /   AX")
-    brand.font = .systemFont(ofSize: 15, weight: .semibold)
-    brand.textColor = teal
-    add(brand, 20, 415, 119, 22)
-    state.font = .systemFont(ofSize: 13, weight: .medium)
-    state.lineBreakMode = .byTruncatingTail
-    add(state, 143, 414, 362, 22)
-    button(NSButton(title: "退出", target: nil, action: nil), #selector(quit), 513, 409, 73)
-
+    let input = add(root, Canvas(), 18, height - 109, width - 36, 52, card, 13)
+    input.layer?.borderWidth = 1
+    input.layer?.borderColor = NSColor(0x383F4E).cgColor
+    icon(input, "text.cursor", 15, 16, 20, muted)
     entry.delegate = self
-    entry.bezelStyle = .roundedBezel
+    entry.isBordered = false
+    entry.drawsBackground = false
     entry.usesSingleLineMode = true
     entry.font = .systemFont(ofSize: 15)
+    entry.textColor = ink
     entry.setAccessibilityLabel("文字指令")
-    add(entry, 20, 372, 339, 29)
-    button(send, #selector(submit), 362, 370, 108)
-    button(mic, #selector(toggleMic), 470, 370, 116)
-
-    // Long commands must remain inspectable before confirmation.
-    scrollingText(report, "当前指令与操作预览", 270, 92)
-    let divider = NSBox()
-    divider.boxType = .separator
-    add(divider, 20, 262, 560, 1)
-    let taskTitle = NSTextField(labelWithString: "共享计划")
-    taskTitle.font = .systemFont(ofSize: 14, weight: .semibold)
-    taskTitle.textColor = teal
-    add(taskTitle, 20, 234, 90, 21)
-    taskSummary.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-    taskSummary.alignment = .right
-    add(taskSummary, 116, 234, 464, 21)
-    scrollingText(taskList, "本次会话最近 12 项任务与执行记录", 104, 123)
+    add(input, entry, 44, 15, width - 195, 25)
+    button(input, send, "发送", "arrow.up", width - 127, 9, 81, ink, NSColor(0x5B51CC), #selector(submit))
+    button(root, mic, "说一句", "mic.fill", 18, height - 46, 112, teal, NSColor(0x203D3B), #selector(toggleMic))
+    for (i, toggle) in [continuousToggle, screenToggle].enumerated() {
+      toggle.setButtonType(.switch)
+      toggle.title = i == 0 ? "连续聆听" : "带屏幕"
+      toggle.font = .systemFont(ofSize: 13, weight: .medium)
+      toggle.target = self
+      toggle.action = #selector(changeMode)
+      add(root, toggle, 150 + CGFloat(i) * 108, height - 41, 102, 24)
+    }
+    button(root, cancel, "中断", "stop.fill", width - 111, height - 46, 93, red,
+           NSColor(0x3B262F), #selector(cancelRequest))
+    add(root, alert, 18, height - 201, width - 36, 77, NSColor(0x3A3226), 12)
+    note = label(alert, "", 14, 10, width - 192, 13, amber, .medium, lines: 3)
+    note.frame.size.height = 59
+    button(alert, confirm, "确认执行", "checkmark", width - 167, 21, 116, ink,
+           NSColor(0x70512F), #selector(approve))
+    alert.isHidden = true
+    controls(a: false, b: false, listening: false, active: false)
     updateTasks([])
-
-    continuousToggle.state = .off
-    continuousToggle.target = self
-    continuousToggle.action = #selector(changeMode)
-    continuousToggle.toolTip = "持续收音，收到新要求才会打断。说「停止执行」可以取消任务。"
-    add(continuousToggle, 18, 69, 100, 22)
-    screenToggle.state = .off
-    screenToggle.toolTip = "开启后，每句语音会附带停顿时的主屏画面，自动排除本浮窗。"
-    add(screenToggle, 120, 69, 80, 22)
-    hint.font = .systemFont(ofSize: 12)
-    hint.textColor = .secondaryLabelColor
-    add(hint, 205, 69, 185, 20)
-    button(cancel, #selector(cancelRequest), 396, 64, 80)
-    button(confirm, #selector(approve), 477, 64, 109)
-    confirm.bezelColor = .systemTeal
-    let notice = NSTextField(wrappingLabelWithString:
-      "打开应用、网页和站内搜索、普通按钮自动执行。高风险或不确定的操作需确认。\n语音和可选主屏发往 Ubuntu，指令、界面摘要和控件名发往 DeepSeek。本机记录保留两天。")
-    notice.font = .systemFont(ofSize: 12)
-    notice.textColor = .secondaryLabelColor
-    add(notice, 20, 11, 560, 42)
-    update(status: "准备就绪", heard: "", detail: "切到目标应用，再输入指令。",
-           confirmation: false, listening: false, busy: false)
+    status("正在连接")
   }
 
-  func show() { panel.orderFrontRegardless() }
+  func show() {
+    panel.orderFrontRegardless()
+    timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.tick() }
+    }
+  }
 
-  /// Render plans and completed steps independently. A proposal is never an execution receipt.
+  private func tick() {
+    elapsed.stringValue = AXTimeline.timestamp(second)
+    if listening && !["正在听", "听写中", "理解中", "观察画面"].contains(lastStatus) {
+      status("观测中")
+    }
+  }
+
+  func status(_ title: String, _ detail: String = "", transient: Bool = false) {
+    lastStatus = title
+    leftState.stringValue = title
+    leftState.textColor = aConnected ? teal : muted
+    if transient { return }
+    timeline.record(title, detail, at: second, interval: detail.isEmpty)
+    drawTimeline()
+  }
+
+  private func drawTimeline() {
+    let atTop = leftScroll.contentView.bounds.minY < 3
+    left.subviews.forEach { $0.removeFromSuperview() }
+    var y: CGFloat = 12
+    for row in timeline.rows.reversed() {
+      let tone = ["已下发", "已补充"].contains(row.title) ? teal :
+        (row.title == "已中断" ? amber : muted)
+      let time = AXTimeline.timestamp(row.start) +
+        (row.end > row.start ? " – " + AXTimeline.timestamp(row.end) : "")
+      add(left, Canvas(), 22, y + 5, 8, 8, tone, 4)
+      label(left, row.title, 42, y - 1, 130, 13, tone, .semibold)
+      label(left, time, col - 166, y, 143, 12, dim, .medium, align: .right, mono: true)
+      let top = y
+      y += 22
+      if !row.detail.isEmpty {
+        let field = label(left, row.detail, 42, y, col - 68, 14, ink, lines: 4)
+        y += field.frame.height + 4
+      }
+      if row != timeline.rows.first { add(left, Canvas(), 25.5, top + 17, 1, y - top + 3, line) }
+      y += 18
+    }
+    left.setFrameSize(NSSize(width: col - 4, height: max(leftScroll.contentSize.height, y)))
+    if atTop { left.scroll(.zero) }
+  }
+
   func updateTasks(_ tasks: [[String: Any]]) {
-    let states: [String: (String, NSColor)] = [
-      "planning": ("规划中", .systemBlue), "proposed": ("已提议", .systemYellow),
-      "running": ("执行中", teal), "completed": ("已完成", .systemGreen),
-      "interrupted": ("已中断", .systemOrange), "failed": ("失败", .systemRed),
-      "wait": ("无操作", .secondaryLabelColor),
+    let atTop = rightScroll.contentView.bounds.minY < 3
+    right.subviews.forEach { $0.removeFromSuperview() }
+    let phases: [String: (String, NSColor)] = [
+      "planning": ("规划中", violet), "running": ("执行中", violet), "proposed": ("待确认", amber),
+      "completed": ("已完成", teal), "interrupted": ("已中断", amber), "failed": ("失败", red),
+      "pending": ("待执行", dim), "wait": ("未完成", amber)
     ]
-    let recent = tasks.suffix(12)
-    let content = NSMutableAttributedString()
-    func append(_ text: String, _ color: NSColor, _ weight: NSFont.Weight = .regular) {
-      content.append(NSAttributedString(string: text, attributes: [
-        .foregroundColor: color, .font: NSFont.systemFont(ofSize: 13, weight: weight)]))
+    if tasks.isEmpty {
+      let y = max(35, rightScroll.contentSize.height / 2 - 49)
+      icon(right, "checklist", col / 2 - 19, y, 34, dim)
+      label(right, "等待指令", 0, y + 47, col - 4, 15, muted, .medium, align: .center)
     }
-    func line(_ text: String) -> String { text.split(whereSeparator: \.isNewline).joined(separator: " ") }
-    if recent.isEmpty {
-      taskSummary.stringValue = "暂无任务"
-      taskSummary.textColor = .secondaryLabelColor
-      append("提交指令后，这里会显示计划和实际执行的步骤。", .secondaryLabelColor)
+    var y: CGFloat = 11
+    for (index, row) in tasks.reversed().enumerated() {
+      let state = row["state"] as? String ?? ""
+      let (status, tint) = phases[state] ?? ("等待", muted)
+      let id = row["id"] as? Int ?? 0
+      let parent = row["supersedes"] as? Int ?? 0
+      if index > 0 { add(right, Canvas(), 16, y, col - 36, 1, line); y += 16 }
+      let title = (index == 0 ? "本轮" : (index == 1 ? "上一轮" : "历史")) + "  B\(id)"
+        + (parent > 0 ? "  ·  接手 B\(parent)" : "")
+      label(right, title, 15, y, col - 127, 12, index == 0 ? violet : dim, .semibold)
+      let badge = add(right, Canvas(), col - 88, y - 3, 66, 23, tint.withAlphaComponent(0.10), 7)
+      label(badge, status, 0, 3, 66, 12, tint, .semibold, align: .center)
+      y += 26
+      let goal = label(right, row["text"] as? String ?? "", 15, y, col - 38, 15,
+                       index == 0 ? ink : muted, .semibold, lines: 3)
+      y += goal.frame.height + 8
+      let items = row["items"] as? [[String: Any]] ?? []
+      for item in items {
+        let key = item["state"] as? String ?? "pending"
+        let (name, color) = phases[key] ?? ("待执行", muted)
+        let symbol = ["completed": "checkmark.circle.fill", "running": "circle.dotted",
+                      "failed": "xmark.circle", "interrupted": "pause.circle",
+                      "proposed": "exclamationmark.circle"][key] ?? "circle"
+        icon(right, symbol, 17, y + 1, 16, color)
+        let field = label(right, item["title"] as? String ?? "", 39, y, col - 127,
+                          13, key == "pending" ? dim : muted, lines: 3)
+        label(right, name, col - 85, y, 62, 12, color, align: .right)
+        y += field.frame.height + 7
+      }
+      if let steps = row["steps"] as? [String], !steps.isEmpty && state != "completed" {
+        y += label(right, "已按下   " + steps.joined(separator: " · "), 16, y, col - 42, 12, teal, lines: 2).frame.height + 6
+      }
+      if ["failed","wait"].contains(state), let reason = row["detail"] as? String {
+        y += label(right, reason, 16, y, col - 42, 12, tint, lines: 3).frame.height + 5
+      }
+      y += 12
     }
-    for (index, task) in recent.enumerated() {
-      let id = task["id"] as? Int ?? 0
-      let key = task["state"] as? String ?? ""
-      let (status, color) = states[key] ?? ("状态未知", .secondaryLabelColor)
-      let plan = line(task["plan"] as? String ?? "")
-      let steps = task["steps"] as? [String] ?? []
-      if content.length > 0 { append("\n\n", .clear) }
-      append("#\(id)   \(status)    ", color, .semibold)
-      if let previous = task["supersedes"] as? Int, previous > 0 {
-        append("接手 #\(previous)    ", .secondaryLabelColor)
-      }
-      append(line(task["text"] as? String ?? ""), .labelColor, .medium)
-      if !plan.isEmpty && plan != "WAIT" && (key != "completed" || steps.isEmpty) {
-        let action: String
-        if plan.hasPrefix("OPEN ") { action = "打开「" + plan.dropFirst(5) + "」" }
-        else if plan.hasPrefix("SEARCH ") { action = "搜索「" + plan.dropFirst(7) + "」" }
-        else if plan.hasPrefix("SITE_SEARCH ") {
-          let parts = plan.dropFirst(12).split(separator: "|", maxSplits: 1)
-          action = parts.count == 2 ? "在" + parts[0] + "搜索「" + parts[1] + "」" : plan
-        }
-        else if plan.hasPrefix("PRESS ") {
-          action = "按下 " + plan.dropFirst(6).replacingOccurrences(of: "|", with: " → ")
-        } else { action = plan }
-        if key == "completed" { append("\n    已执行   " + action, teal) }
-        else {
-          let label = (key == "interrupted" || key == "failed") ? "原计划" : "计划"
-          append("\n    " + label + "   " + action, .secondaryLabelColor)
-        }
-      }
-      if !steps.isEmpty {
-        append("\n    已按下   " + steps.map(line).joined(separator: " → "), teal)
-      }
-      if index == recent.count - 1 {
-        taskSummary.stringValue = "最近 \(recent.count) 项    ·    #\(id)  \(status)"
-        taskSummary.textColor = color
-      }
-    }
-    guard taskList.string != content.string else { return }
-    taskList.textStorage?.setAttributedString(content)
-    taskList.scrollRangeToVisible(NSRange(location: content.length, length: 0))
+    right.setFrameSize(NSSize(width: col - 4, height: max(rightScroll.contentSize.height, y)))
+    if atTop { right.scroll(.zero) }
   }
 
-  func updateMic(listening: Bool, note: String? = nil) {
+  func controls(a: Bool, b: Bool, listening: Bool, active: Bool) {
+    ready = a && b
     self.listening = listening
+    self.active = active
+    if a != aConnected || leftState.stringValue.isEmpty {
+      leftState.stringValue = a ? "已就绪" : "加载中"
+      leftState.textColor = a ? teal : muted
+    }
+    aConnected = a
+    rightState.stringValue = b ? "已连接" : "连接中"
+    rightState.textColor = b ? violet : muted
     refreshControls()
-    if let note { hint.stringValue = note }
   }
 
-  func update(status: String, heard: String, detail: String, confirmation: Bool,
-              listening: Bool, busy: Bool) {
-    state.stringValue = status
-    state.toolTip = status
-    state.textColor = listening ? teal : (confirmation ? .systemYellow : .labelColor)
-    let content = NSMutableAttributedString()
-    if !heard.isEmpty {
-      content.append(NSAttributedString(string: "指令   " + heard + "\n", attributes: [
-        .foregroundColor: teal, .font: NSFont.systemFont(ofSize: 14, weight: .medium)]))
+  func approval(_ text: String?) {
+    alert.isHidden = text == nil
+    // Keep the current plan and the latest observation visible above approval.
+    for scroll in [leftScroll, rightScroll] {
+      scroll.frame.size.height = height - 253 - (text == nil ? 0 : 83)
     }
-    content.append(NSAttributedString(string: detail, attributes: [
-      .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 17, weight: .medium)]))
-    if report.string != content.string {
-      report.textStorage?.setAttributedString(content)
-      report.scrollRangeToVisible(NSRange(location: 0, length: 0))
-    }
-    self.listening = listening
-    self.busy = busy
-    self.confirmation = confirmation
-    refreshControls()
+    note.stringValue = text ?? ""
+    note.toolTip = text
+    confirm.isEnabled = text != nil
   }
 
   private func refreshControls() {
-    let interrupt = busy || confirmation
     entry.isEnabled = ready
-    entry.placeholderString = !ready ? "等待模型就绪…" :
-      (interrupt ? "输入新指令，按回车打断当前任务" : "输入指令后按回车，或用语音")
+    entry.placeholderString = ready ? (active ? "补充要求，或输入新的指令…" : "输入指令，按回车发送…") : "正在连接 A 和 B…"
     send.isEnabled = ready
-    send.title = interrupt ? "打断并提交" : "提交"
     mic.isEnabled = ready || listening
-    mic.title = listening ? (continuous ? "停止聆听" : "停止录音") :
-      (continuous ? "开始聆听" : (interrupt ? "语音补充" : "说一句"))
-    mic.bezelColor = listening ? .systemRed : nil
+    mic.title = listening ? "停止聆听" : (continuous ? "开始聆听" : "说一句")
+    mic.contentTintColor = listening ? red : teal
     continuousToggle.isEnabled = !listening
     screenToggle.isEnabled = !listening
-    if continuous {
-      hint.stringValue = listening ? "持续收音中，可随时改口" : "点开始聆听后持续收音"
-    } else {
-      hint.stringValue = interrupt ? "可用新指令打断" : "说一句后自动停麦"
-    }
-    cancel.isHidden = !interrupt && !listening && !pendingSpeech
-    confirm.isHidden = !confirmation
-    confirm.isEnabled = ready && confirmation && !busy && (!listening || continuous)
+    cancel.isHidden = !active && !listening
   }
-
   private func releaseFocus() {
     panel.makeFirstResponder(nil)
     if panel.isKeyWindow { panel.resignKey() }
@@ -285,7 +360,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     onMic()
   }
   @objc private func approve() {
-    guard confirm.isEnabled && !confirm.isHidden else { return }
+    guard confirm.isEnabled && !alert.isHidden else { return }
     confirm.isEnabled = false
     releaseFocus()
     onConfirm()

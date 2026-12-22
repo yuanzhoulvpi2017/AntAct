@@ -7,7 +7,6 @@ import ApplicationServices
 final class AXCatalog {
   var shouldStop: () -> Bool = { false }
   var onPressed: (String) -> Void = { _ in }
-  var onLaunch: () -> Void = {}
   var userText = "" { didSet { if userText != oldValue { proposed = nil; revision += 1 } } }
   private struct Failure: LocalizedError {
     let errorDescription: String?
@@ -39,7 +38,7 @@ final class AXCatalog {
   private var apps: [String: App] = [:]
   private var buttons: [String: Button] = [:]
   private var revision = 0
-  private var proposed: String?
+  private var proposed: Plan?
   private var automatic = false
   private let openSearch: (URL) -> Bool
 
@@ -58,41 +57,32 @@ final class AXCatalog {
       }
   }
 
-  private static let cancel = #"取消|停止|暂停|停下|停一停|算了|不用|不要|别|不必|无需|放弃|撤销|先停|等等|\b(?:cancel|abort|stop|pause|don't|do not)\b"#
-
-  static func parse(_ plan: String, apps: Set<String>, buttons: Set<String>,
-                    userText: String = "") throws -> Plan {
-    guard userText.range(of: cancel, options: [.regularExpression, .caseInsensitive]) == nil
-    else { throw Failure("已取消操作") }
-    if let target = searchTarget(userText) {
-      let prefix = target.site.isEmpty ? "SEARCH " : "SITE_SEARCH " + target.site + "|"
-      guard plan.hasPrefix(prefix), plan.utf8.count <= 360,
-        let query = searchQuery(userText, proposed: String(plan.dropFirst(prefix.count)))
-      else { throw Failure("提议与原话中的搜索站点或关键词不一致，未执行") }
-      return .search(query, site: target.site)
+  // Only decode structured tool arguments. User language never enters this parser.
+  static func decode(_ tool: String, _ args: [String: Any]) throws -> Plan {
+    switch tool {
+    case "open_app":
+      if let name = args["name"] as? String, validName(name) { return .open(name) }
+    case "ax_press":
+      if let buttons = args["buttons"] as? [String], (1...12).contains(buttons.count),
+         buttons.allSatisfy(validName) { return .press(buttons) }
+    case "web_search":
+      if let query = args["query"] as? String, let site = args["site"] as? String,
+        validQuery(query), searchURL(query, site: site) != nil { return .search(query, site: site) }
+    default: break
     }
-    if browserSearch(userText) {
-      throw Failure("无法确定搜索站点或关键词。请说「在 B 站搜索…」或「搜索…」。")
-    }
-    if plan.hasPrefix("OPEN ") {
-      let name = String(plan.dropFirst(5))
-      if validName(name), apps.contains(name) { return .open(name) }
-    } else if plan.hasPrefix("PRESS "), plan.utf8.count <= 2048 {
-      let names = plan.dropFirst(6).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-      if (1...12).contains(names.count), names.allSatisfy({ validName($0) && buttons.contains($0) }) {
-        return .press(names)
-      }
-    }
-    throw Failure("指令不完整或目标不在当前可用列表")
+    throw Failure("无效的工具参数或未注册的搜索站点")
   }
 
-  // Same grammar and list of registered destinations as the planner. Only the
-  // local catalogue can supply the host/path; a model can only echo the label.
+  private static func validQuery(_ query: String) -> Bool {
+    !query.isEmpty && query.count <= 80 && query == query.trimmingCharacters(in: .whitespacesAndNewlines)
+      && query.rangeOfCharacter(from: .controlCharacters) == nil
+      && query.rangeOfCharacter(from: .newlines) == nil
+  }
+
   private struct SearchRules: Decodable {
     struct Site: Decodable {
       let label: String, aliases: [String], host: String, path: String, parameter: String
     }
-    let prefix: String
     let sites: [Site]
   }
   private static let rules: SearchRules? = {
@@ -100,60 +90,9 @@ final class AXCatalog {
     guard let bytes = try? Data(contentsOf: file) else { return nil }
     return try? JSONDecoder().decode(SearchRules.self, from: bytes)
   }()
-  private static let searchPrefix: NSRegularExpression? = {
-    guard let rules else { return nil }
-    let aliases = rules.sites.flatMap(\.aliases).map { name in
-      name.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: " *")
-    }
-    let pattern = rules.prefix.replacingOccurrences(of: "@sites@", with: aliases.joined(separator: "|"))
-    return try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
-  }()
-
-  static func browserSearch(_ text: String) -> Bool {
-    text.range(of: #"浏览器|^(?:请|帮我|给我|先|然后)*(?:进入|前往|访问|在|去|上)"#,
-               options: .regularExpression) != nil &&
-      text.range(of: #"搜|查找|\bsearch\b"#, options: [.regularExpression, .caseInsensitive]) != nil
-  }
-
-  static func searchQuery(_ text: String, proposed: String? = nil) -> String? {
-    searchTarget(text, proposed: proposed)?.query
-  }
-
-  static func searchTarget(_ text: String, proposed: String? = nil) -> (site: String, query: String)? {
-    let valid = #"\A[\p{L}\p{N}_][\p{L}\p{N}_ +\-]{0,79}\z"#
-    guard text.utf8.count <= 1024,
-      text.rangeOfCharacter(from: .controlCharacters) == nil,
-      text.rangeOfCharacter(from: .newlines) == nil,
-      text.range(of: cancel, options: [.regularExpression, .caseInsensitive]) == nil
-    else { return nil }
-    let source = text.precomposedStringWithCompatibilityMapping
-    guard let match = searchPrefix?.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
-      let full = Range(match.range, in: source) else { return nil }
-    var site = ""
-    if let range = Range(match.range(at: 1), in: source) {
-      let name = source[range].replacingOccurrences(of: " ", with: "").lowercased()
-      guard let entry = rules?.sites.first(where: { $0.aliases.map { $0.lowercased() }.contains(name) })
-      else { return nil }
-      site = entry.label
-    }
-    let query = String(source[full.upperBound...]).trimmingCharacters(
-      in: CharacterSet(charactersIn: " ,。?!，！？“”‘’\"'「」"))
-    func key(_ value: String) -> String { value.replacingOccurrences(of: " ", with: "").lowercased() }
-    let blocked = #"取消|停止|暂停|停下|撤销|放弃|改成|改为|先停|等等|然后|再打开|并打开|点击|点开|打开第|搜索|搜一下"#
-    guard query.range(of: valid, options: .regularExpression) != nil,
-      key(query).range(of: blocked, options: .regularExpression) == nil,
-      key(query).range(of: cancel, options: .regularExpression) == nil else { return nil }
-    if let proposed {
-      guard proposed.range(of: valid, options: .regularExpression) != nil,
-        proposed == proposed.trimmingCharacters(in: .whitespaces), key(query) == key(proposed)
-      else { return nil }
-    }
-    return (site, query)
-  }
-
   static func searchURL(_ query: String, site: String = "") -> URL? {
     let entry = rules?.sites.first { $0.label == site }
-    guard site.isEmpty || entry != nil else { return nil }
+    guard validQuery(query), site.isEmpty || entry != nil else { return nil }
     var url = URLComponents()
     url.scheme = "https"
     url.host = entry?.host ?? "cn.bing.com"
@@ -169,17 +108,6 @@ final class AXCatalog {
       url.isFileURL, url.pathExtension == "app",
       let id = Bundle(url: url)?.bundleIdentifier else { return nil }
     return App(url: url, bundle: id)
-  }
-
-  func matchesOpened(_ name: String) -> Bool {
-    guard let active = NSWorkspace.shared.frontmostApplication, let url = active.bundleURL else { return false }
-    if name == "浏览器" {
-      guard let browser = defaultBrowser() else { return false }
-      return active.bundleIdentifier == browser.bundle && url.standardizedFileURL.path == browser.url.standardizedFileURL.path
-    }
-    if active.localizedName == name { return true }
-    guard let bundle = Bundle(url: url) else { return false }
-    return Self.appName(bundle, fallback: url.lastPathComponent) == name
   }
 
   static func unique<T>(_ items: [(String, T)]) -> [String: T] {
@@ -259,108 +187,52 @@ final class AXCatalog {
       focused(window.root) == window.window else { throw Failure("窗口或焦点已变化，已停止") }
   }
 
-  private static func sensitive(_ text: String) -> Bool {
-    let normalized = text.precomposedStringWithCompatibilityMapping.lowercased()
-    let pattern = #"发送|发出|发布|转发|提交|上传|共享|分享|删除|移除|抹掉|清空|销毁|卸载|覆盖|废纸篓|付款|支付|下单|购买|转账|汇款|充值|订阅|授权|许可|权限|同意|允许|批准|密码|密钥|令牌|验证码|隐私|登录|退出|注销|安装|执行|确认|确定|继续|保存|拨打|信任|钱包|银行|未命名|未知|send|publish|post|submit|upload|share|delete|remove|erase|trash|discard|overwrite|reset|clear history|buy|pay|purchase|transfer|order|checkout|subscribe|allow|grant|permit|permission|authori[sz]|approve|accept|password|passcode|token|secret|privacy|sign in|log in|logout|install|execute|confirm|continue|proceed|trust|save|wallet|bank|unknown|untitled"#
-    return normalized.range(of: pattern, options: .regularExpression) != nil
-      || normalized.filter({ !$0.isWhitespace }).range(of: pattern, options: .regularExpression) != nil
+  // This is the confirmation policy for a concrete AX control, not intent routing.
+  private static func sensitive(_ name: String) -> Bool {
+    let label = name.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
+    let effects = ["发送", "提交", "付款", "支付", "删除", "抹掉", "转账", "授权", "共享", "发布", "登录",
+                   "购买", "密码", "密钥", "验证码", "订阅", "许可", "废纸篓", "确认", "继续", "安装",
+                   "send", "delete", "pay", "buy", "submit", "transfer", "allow", "password", "secret",
+                   "approve", "grant", "purchase", "remove", "install", "confirm", "checkout", "subscribe", "continue"]
+    return effects.contains(where: label.contains)
   }
 
-  // Local policy only. Screen content and previous plans cannot supply the intent.
   static func lowRisk(_ plan: Plan, text: String, app: String = "",
                       roles: [String: String] = [:], tabs: Set<String> = []) -> Bool {
-    guard !text.isEmpty, text.utf8.count <= 1024, !sensitive(text),
-      text.rangeOfCharacter(from: .controlCharacters) == nil,
-      text.range(of: cancel, options: [.regularExpression, .caseInsensitive]) == nil else { return false }
-    if case .search(let query, let site) = plan {
-      return searchTarget(text, proposed: query)?.site == site
+    let source = text.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
+    func quoted(_ label: String) -> Bool {
+      let key = label.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
+      return !key.isEmpty && source.contains(key)
     }
-    func compact(_ s: String) -> String {
-      s.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
-    }
-    let request = compact(text).trimmingCharacters(in: CharacterSet(charactersIn: "。!！"))
-      .replacingOccurrences(of: #"^(?:(?:嗯|对的?|好的?|请|麻烦你?|帮我|给我|然后|再|先)[,。]*)+"#,
-                            with: "", options: .regularExpression)
-    func remainder(afterOpening name: String) -> String? {
-      for verb in ["打开", "启动", "切换到", "切到", "open", "launch"] {
-        let prefix = verb + compact(name)
-        if request.hasPrefix(prefix) {
-          return String(request.dropFirst(prefix.count))
-            .replacingOccurrences(of: #"^[,。]*(?:然后|再|并且?|接着)?[,。]*"#,
-                                  with: "", options: .regularExpression)
-        }
+    switch plan {
+    case .open(let name):
+      return quoted(name) && !sensitive(name)
+    case .search(let query, let site):
+      guard quoted(query), !sensitive(query), searchURL(query, site: site) != nil else { return false }
+      return site.isEmpty || rules?.sites.first(where: { $0.label == site })?.aliases.contains(where: quoted) == true
+    case .press(let keys):
+      guard let first = keys.first, !app.isEmpty, !sensitive(app),
+        keys.allSatisfy({ validName($0) && !sensitive($0) && roles[$0] != nil }) else { return false }
+      if keys.count == 1 {
+        let navigation = ["返回", "后退", "前进", "上一页", "下一页", "首页", "主页", "显示边栏", "隐藏边栏",
+                          "放大", "缩小", "back", "forward", "home", "zoom in", "zoom out"]
+        return quoted(first) && (tabs.contains(first) || roles[first] == "AXRadioButton"
+          || (roles[first] == "AXButton" && navigation.contains(first.lowercased())))
       }
-      return nil
+      // Automatic arithmetic requires an actual calculator layout, not just a numeric keypad.
+      let operations: Set<String> = ["加", "减", "乘", "除", "+", "-", "×", "÷", "*", "/", "plus", "minus", "multiply", "divide"]
+      let digits = Set((0...9).map(String.init))
+      let clear: Set<String> = ["全部清除", "清除", "AC", "C", "All Clear", "Clear"]
+      let expression = clear.contains(first) ? keys.dropFirst() : keys[...]
+      guard digits.allSatisfy({ roles[$0] == "AXButton" }),
+        keys.allSatisfy({ roles[$0] == "AXButton" }),
+        let last = expression.last, ["等于", "=", "equals"].contains(last.lowercased()) else { return false }
+      let parts = expression.dropLast().split(omittingEmptySubsequences: false) { operations.contains($0.lowercased()) }
+      return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(digits.contains) }
     }
-    if case .open(let name) = plan {
-      guard validName(name), !sensitive(name), let rest = remainder(afterOpening: name) else { return false }
-      return rest.isEmpty || rest.range(of: #"^(?:切换到|切到|点击|按下|计算|算一下|算一算).+"#,
-                                        options: .regularExpression) != nil
-    }
-    guard case .press(let keys) = plan, let first = keys.first, !app.isEmpty, !sensitive(app),
-      keys.allSatisfy({ validName($0) && !sensitive($0) && roles[$0] != nil }) else { return false }
-    let intent = remainder(afterOpening: app) ?? request
-    if keys.count == 1 {
-      let navigation: Set<String> = ["返回", "后退", "前进", "上一页", "下一页", "首页", "主页",
-        "显示边栏", "隐藏边栏", "显示侧边栏", "隐藏侧边栏", "放大", "缩小", "上一项", "下一项",
-        "back", "forward", "previouspage", "nextpage", "home", "showsidebar", "hidesidebar",
-        "zoomin", "zoomout"]
-      let label = compact(first)
-      let tab = (roles[first] == "AXRadioButton" || (roles[first] == "AXButton" && tabs.contains(first)))
-        && !["ok", "yes", "retry", "run", "button", "label", "按钮", "单选按钮", "是", "好", "完成"].contains(label)
-        && label.range(of: #"^[\p{L}][\p{L}\p{N}]{0,15}$"#, options: .regularExpression) != nil
-      let nav = roles[first] == "AXButton" && navigation.contains(label)
-      let digit = roles[first] == "AXButton" && first.count == 1 && "0123456789".contains(first)
-        && hasArithmeticKeys(roles)
-      guard nav || tab || digit else { return false }
-      let verbs = ["点击", "点一下", "按下", "按", "切换到", "切到", "选择", "click", "press", "switchto"]
-      return (nav && intent == label) || verbs.contains { intent == $0 + label }
-    }
-    guard hasArithmeticKeys(roles), keys.allSatisfy({ roles[$0] == "AXButton" }) else { return false }
-    return matchesCalculation(intent, keys: keys)
   }
 
-  // A numeric keypad alone might be a passcode or phone dialer.
-  private static func hasArithmeticKeys(_ roles: [String: String]) -> Bool {
-    (0...9).allSatisfy { roles[String($0)] == "AXButton" }
-      && ["等于", "=", "equals"].contains { roles[$0] == "AXButton" }
-      && ["加", "+", "plus", "乘", "*", "multiply"].contains { roles[$0] == "AXButton" }
-  }
-
-  private static func matchesCalculation(_ intent: String, keys: [String]) -> Bool {
-    let clear = ["全部清除", "清除", "AC", "C", "All Clear", "Clear"]
-    let digits = clear.contains(keys[0]) ? keys.dropFirst() : keys[...]
-    let operators = ["乘": "*", "×": "*", "multiply": "*", "加": "+", "plus": "+",
-                     "减": "-", "minus": "-", "除": "/", "÷": "/", "divide": "/",
-                     "等于": "=", "equals": "="]
-    var expression = ""
-    for key in digits {
-      let symbol = operators[key.lowercased()] ?? key
-      guard symbol.count == 1 && "0123456789+-*/=".contains(symbol) else { return false }
-      expression += symbol
-    }
-    guard expression.range(of: #"^[0-9]{1,4}[-+*/][0-9]{1,4}=$"#, options: .regularExpression) != nil
-    else { return false }
-    var request = intent
-      .replacingOccurrences(of: #"^(?:计算一下|计算|算一下|算一算|算)"#, with: "", options: .regularExpression)
-      .replacingOccurrences(of: #"(?:等于多少|是多少|等于|=|结果是多少)?[?？]?$"#,
-                            with: "", options: .regularExpression)
-    for (word, symbol) in [("乘以", "*"), ("除以", "/"), ("减去", "-"), ("加上", "+")] {
-      request = request.replacingOccurrences(of: word, with: symbol)
-    }
-    for (word, symbol) in operators { request = request.replacingOccurrences(of: word, with: symbol) }
-    let formatter = NumberFormatter()
-    formatter.numberStyle = .spellOut
-    formatter.locale = Locale(identifier: "zh_Hans_CN")
-    while let range = request.range(of: #"[零一二三四五六七八九十百千]+"#, options: .regularExpression) {
-      let word = String(request[range])
-      guard let number = formatter.number(from: word), formatter.string(from: number) == word else { return false }
-      request.replaceSubrange(range, with: number.stringValue)
-    }
-    return request + "=" == expression
-  }
-
-  func canAutoPerform(_ plan: String) -> Bool {
+  func canAutoPerform(_ plan: Plan) -> Bool {
     automatic = false
     guard proposed == plan, !shouldStop(), let action = try? validated(plan) else { return false }
     if case .press(let names) = action {
@@ -441,11 +313,17 @@ final class AXCatalog {
     return ["app": app?.localizedName ?? "", "apps": apps.keys.sorted(), "buttons": buttons.keys.sorted()]
   }
 
-  private func validated(_ plan: String) throws -> Plan {
-    try Self.parse(plan, apps: Set(apps.keys), buttons: Set(buttons.keys), userText: userText)
+  private func validated(_ plan: Plan) throws -> Plan {
+    switch plan {
+    case .open(let name) where apps[name] != nil: return plan
+    case .press(let names) where (1...12).contains(names.count) && names.allSatisfy({ buttons[$0] != nil }):
+      return plan
+    case .search(let query, let site) where Self.searchURL(query, site: site) != nil: return plan
+    default: throw Failure("目标不在当前快照或搜索站点未注册")
+    }
   }
 
-  func describe(_ plan: String) throws -> String {
+  func describe(_ plan: Plan) throws -> String {
     proposed = nil
     automatic = false
     let message: String
@@ -463,7 +341,7 @@ final class AXCatalog {
     return message
   }
 
-  func perform(_ plan: String) async throws -> String {
+  func perform(_ plan: Plan) async throws -> String {
     guard !shouldStop(), proposed == plan else { throw Failure("请重新确认当前指令") }
     let auto = automatic
     if auto && !canAutoPerform(plan) {
@@ -491,7 +369,6 @@ final class AXCatalog {
       launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
       launch.arguments = [app.url.path]
       try launch.run()
-      onLaunch()
       for _ in 0..<70 {
         try await Task.sleep(nanoseconds: 70_000_000)
         guard !shouldStop(), token == revision else { throw Failure("已停止") }

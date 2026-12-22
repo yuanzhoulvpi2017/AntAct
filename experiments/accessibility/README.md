@@ -1,19 +1,20 @@
-# Mac 语音与文字控制实验
+# AntAct 双栏控制台
 
-在 Mac 仓库根目录执行以下命令打开浮窗。窗口启动时通过 SSH 建立 A 和 B 两个会话，退出时断开。不注册常驻服务。
+在 Mac 仓库根目录启动。Mac 和 Ubuntu 需要使用同一版工具协议。关闭浮窗即结束两个 SSH 会话，不注册常驻服务。
 
 ```bash
 bash experiments/accessibility/demo.sh
 ```
 
-- B 就绪后可输入「在 B 站搜索编程教程」或「打开时钟，切换到秒表」。明确的打开、网页和站内搜索、可核对的普通按钮会自动执行。发送、删除、付款等敏感操作及无法判断风险的按钮需要点击「确认执行」。不合法的动作会被拦截。
-- A 就绪后可点「说一句」。勾选「连续聆听」再开麦，停顿约 800 ms 发送一句，单句上限 10 秒。只有勾选「带屏幕」才采集主屏，每 100 ms 最多更新一帧，随语音发送停顿时的最新一帧。
-- 在连续聆听模式下可以接着说「然后搜索 B 站」「改成 C 站」。只有识别出新指令、补充或停止时才中断旧任务。A 等待分句和转写期间 B 继续执行，已经派发的动作无法撤回。要立即中断并停麦，请点击「取消」。单独关闭麦克风不会取消 B。语音可能误识别，退出会结束这次会话。
-- 普通应用的启动名称取自 Mac 的本地化应用目录。指令需包含应用实际名称。控件按角色和名称读取，只有当前前台窗口中唯一、启用且支持 AXPress 的按钮类控件可选。未开放任意命令、任意输入、网页正文、菜单、列表或坐标点击。部分软件不暴露内部按钮。
+等 A 显示「已就绪」、B 显示「已连接」后，输入「进入 B 站，搜索编程教程」，接着说「把关键词换成旅行」。左边记录 A 听到的指令和是否下发，连续观测合并成一个时间段。右边依次显示本轮、上一轮、历史任务和每一步的状态。两栏可分别滚动。
 
-## Ubuntu 部署
+- 「说一句」在停顿后自动停麦。勾选「连续聆听」后，停顿约 800 ms 发出一句，单句上限 10 秒。勾选「带屏幕」才会采集主屏，最多每 100 ms 更新一帧，随语音发送分句时的最新一帧。
+- 点击「中断」会立即停止后续派发、关闭麦克风并丢弃尚未处理的输入。语音打断需要先等分句、听写和语义判定。单独停止聆听会让 B 继续执行。已经发出的系统操作无法撤回。
+- 启动应用和操作控件需要 Mac 辅助功能权限。麦克风和屏幕录制权限按需申请。
 
-A 使用仓库根目录现有的 [MiniCPM-o 4.5 与 vLLM 环境](../streaming_input/README.md) 和 GPU 0。B 使用独立 uv 环境，调用 AgentScope 2.0.13 的 DeepSeekChatModel，模型为 deepseek-flash，thinking_enable=False。先在 Ubuntu 安装 B 的依赖。
+## Ubuntu 环境
+
+A 使用仓库根目录的 [MiniCPM-o 4.5 与 vLLM 环境](../streaming_input/README.md) 和 GPU 0。B 在独立的 uv 环境使用 AgentScope 2.0.13 和 deepseek-flash，关闭 thinking。首次安装或更换密钥时在 Ubuntu 执行以下命令。
 
 ```bash
 cd ~/project/AntAct/experiments/accessibility/agent_b
@@ -21,60 +22,66 @@ uv sync --locked --python ~/project/AntAct/.venv/bin/python
 bash set-key.sh
 ```
 
-只需首次配置或轮换时执行 set-key.sh。密钥输入不回显，写入用户目录 ~/.config/antact/deepseek.env，权限 600。run.sh 在启动 B 时导出 DEEPSEEK_API_KEY。私有文件优先，其次使用进程已有变量。密钥不放入项目目录或 Git。换密钥后重新打开浮窗。
+密钥输入不回显，保存在项目外的 `~/.config/antact/deepseek.env`，权限 600。`run.sh` 优先从这个文件读取，文件不存在时使用已有的 `DEEPSEEK_API_KEY` 环境变量。更换后重启浮窗。
 
-## 共享计划与执行边界
+## A 如何把指令交给 B
 
-[AXSession.swift](AXSession.swift) 负责本地派发。A 使用 [observer.py](../screen_caption/observer.py) 转写原话，勾选屏幕时也根据最近任务概括界面。[B](agent_b/main.py) 在同一会话的 AgentState 中维护共享清单，通过 create_plan 给每版任务分配递增编号。每次更新推送最近 12 项到 Mac，A 可读取最近 3 项，B 每次规划读取任务状态摘要和上一条被中断任务的有效按键前缀。旧 B 的迟到回复或完成回执不会改变新任务。清单保留在当前会话，不会在重新启动后自动继续。
+[observer.py](../screen_caption/observer.py) 对语音先做 VAD 和听写，再与文字输入共用 MiniCPM 的语义分类。vLLM 限定输出标签，A 只决定如何传递用户原话。勾选屏幕时，A 对需要下发的语音补充一条界面摘要。[AXDialogue.swift](AXDialogue.swift) 保存原话和轮次，不以正则或关键词决定意图。
 
-[AXTransport.swift](AXTransport.swift) 分开读取两条 SSH 管道。A 的语音编号与 B 的任务编号独立。A 的转写结果通过意图规则分流，[AXDialogue.swift](AXDialogue.swift) 管理当前目标与最近一次修改。
-
-| A 的事件 | 对 B 和共享计划的影响 |
+| A 的决定 | B 的行为 |
 |---|---|
-| `WAIT` | 静音、没听清、简单应答等不建任务，不取消 B，也不重置 B 的超时。 |
-| `NEW` | 独立的新目标替换旧任务，旧结果和旧确认失效。 |
-| `APPEND` | Mac 把完整目标、原目标、新补充和上版编号发给 B。B 根据已完成步骤重新规划。共享计划保留版本和接手关系。 |
-| `STOP` | 明确说「停下」取消当前任务。连续聆听保持开启。 |
+| `WAIT` | 不下发。旧 B 的工具调用、待确认动作和超时计时保持不变。 |
+| `NEW` | 撤销旧轮次，建立独立计划。 |
+| `APPEND` | B2 沿用 B1 的计划编号，读取同一份历史和实际进度，按补充要求修订剩余步骤。 |
+| `STOP` | 取消当前轮次，清空续接目标，保留历史记录和连续聆听。 |
 
-比如 B1 正准备打开浏览器时，听到「嗯，好的」，B1 继续。听到「然后搜索 B 站」，B2 接手。如果浏览器已经打开，B2 只处理剩余的搜索。听到「改成 C 站」，下一版目标改为搜索 C 站。补充识别依赖明确的连接词和当前目标，复杂省略句可能需要重说。每次规划创建新的异步任务，沿用同一份 AgentScope 清单和模型连接。
+[AXSession.swift](AXSession.swift) 通过 [两条独立的 SSH 管道](AXTransport.swift) 连接 A 和 B。A 听写期间 B 继续执行，A 确认新指令后，Mac 立即使旧确认和后续按键失效。每个工具请求和回执都带轮次号与调用号，迟到回执不能完成新任务。默认 A 单次等待 30 秒，B 两次工具活动间最长等待 45 秒，等待手动确认期间暂停 B 计时。
 
-- `OPEN` 只能从本机应用候选里选择。「浏览器」由系统默认的 HTTPS 处理程序解析。指令包含后续操作时，打开后重新抓取前台窗口并再规划一次。
-- `SEARCH` 把原话中明确的搜索词交给默认浏览器，使用必应（cn.bing.com）。不需要前台按钮，不接受模型添加的词或网址，也不会自动点击结果。对搜索请求，Mac 无需采集控件列表或向 B 传递画面摘要。
-- `SITE_SEARCH` 直接打开指定站点的搜索页。Mac 与 B 共用 [search.json](search.json) 的匹配规则和站点配置。目前支持 B 站，网址由 Mac 从固定的 HTTPS 主机、路径和查询参数生成。其他站点需要在配置里登记。遇到明确但不支持的站内搜索会跳过，不自动改用必应。
-- `PRESS` 最多 12 个按键，每步复核前台进程、窗口与按钮，并记录 AX 调用成功回执。Mac 仅对能与指令核对的导航、选项切换和算式等自动执行。单纯识别到某个按钮不代表允许自动点击。
-- B 的 `WAIT` 表示本次规划没有可执行动作。B 的规划时限为 10.5 秒，Mac 在 15 秒未收到回复时使旧任务失效。任务完成表示动作已派发，具体应用中的最终效果仍需核对。暂未实现任意多步跨页面自动循环。
+## AgentScope 工具与共享计划
 
-### 搜索与改口
+[B 的实现](agent_b/main.py) 每轮新建一个 AgentScope `Agent`，每个 `AgentState` 绑定同一个会话的 `TaskContext`。每个计划版本是一条 `Task`，元数据包含 `plan_id`、接手来源、步骤、状态和部分按键回执。会话保留最近 12 轮。A 可见最近 3 轮，B 读取所属计划的版本。重启后不会自动恢复。
 
-| 指令 | B 的动作 | 浏览器收到的请求 |
-|---|---|---|
-| 打开浏览器，搜索 B 站 | `SEARCH B站` | 到必应搜索网站名 |
-| 打开浏览器，进入 B 站，然后搜索编程教程 | `SITE_SEARCH B站\|编程教程` | 直接打开 B 站的编程教程搜索结果页 |
-| 接上条说「改成旅行」 | `SITE_SEARCH B站\|旅行` | 在同一站点搜索旅行 |
+| 注册到 Toolkit 的工具 | 实际行为 |
+|---|---|
+| `read_plan` | 读取当前计划各轮、已完成和中断的操作。 |
+| `revise_plan` | 用工具名序列调整剩余步骤，保留已完成记录。 |
+| `ax_snapshot` | 读取前台应用和窗口中唯一、可用、支持 AXPress 的按钮名。 |
+| `open_app` | 根据本地应用目录启动应用，检查前台窗口。浏览器取系统默认应用。 |
+| `ax_press` | 使用同一快照的按钮名，每次最多 12 个。每个按键前复核窗口和目标，逐个返回按键进度。 |
+| `web_search` | 用默认浏览器提交搜索。普通搜索走必应，站内搜索目前支持 B 站。地址由 Mac 按 [search.json](search.json) 构建。 |
 
-A 的听写提示词要求保留步骤顺序、站名和否定词，画面只用来描述界面。人名和账号可能出现同音错字，可以输入「改成」加正确拼写。B 分别使用搜索与本机控件提示词。若提案与站点或关键词不符，B 会重试一次，Mac 在执行前独立核对。提交成功只表示系统已接收打开请求，网页加载、登录或验证码还可能影响结果。
+例如「打开浏览器，搜索 B 站」对应 `web_search(query="B站", site="")`，而「进入 B 站，然后搜索编程教程」对应 `web_search(query="编程教程", site="B站")`。打开计算器后需要继续操作时，同一个 B 可以先调用 `ax_snapshot`，再根据实际按钮调用 `ax_press`。每个操作工具等待 Mac 返回结果。已完成表示 Mac 调用成功，网页是否加载、算式是否正确需要另行核对。
 
-语音和可选截图只发给 Ubuntu 的 A。B 会将指令文字、必要的上文、可选画面摘要、当前应用、匹配到的应用名、控件标签和进度信息发往 DeepSeek。自定义按钮名与画面摘要也可能包含敏感信息。自动执行搜索时浏览器会把关键词发给相应站点。录音、可选截图和诊断记录仅在 Mac 项目的 temp 下保存今天和昨天，沿用[清理规则](../screen_caption/README.md)。
+[AXCatalog.swift](AXCatalog.swift) 校验工具参数和真实窗口。与原话匹配的应用、搜索、导航和选项切换，以及具备计算器布局的算式按键可自动执行。发送、付款、删除及风险不明的操作要求手动确认。控件风险检查保留在本机。当前未开放命令行、任意网址、文本写入、菜单、列表、网页正文和坐标点击。部分应用不提供可用的 AX 按钮。
 
-## 测试
+语音和可选截图只发到 Ubuntu 的 A。B 调用 DeepSeek 时传递指令、必要的共享计划、可选画面摘要、应用与按钮名称和工具回执。执行搜索会把关键词提交给搜索站点。录音、可选截图和诊断记录保存在 Mac 项目下的 `temp/`，只保留今天和昨天，沿用[清理规则](../screen_caption/README.md)。
 
-在 Ubuntu 的 agent_b 目录执行 `.venv/bin/python -m unittest`，检查请求体与取消、接手、历史进度等逻辑。在 experiments/screen_caption 目录执行 `../../.venv/bin/python -m unittest test_observer` 测试 A 的意图分流。Mac 的本地测试和真实 B 接口测试如下。带 `--live` 的两项会把合成文字发给 B，浏览器交给测试接收器模拟。TestHandoff 默认也只发合成指令。加 `--execute` 会打开计算器并重置当前算式，验证第二次按键后中断并重新发起 89×78，时钟仅预览。
+## 验证
+
+在 Ubuntu 仓库根目录运行离线测试，B 的测试使用真实 AgentScope 和模拟的 DeepSeek HTTP 响应。
+
+```bash
+(cd experiments/screen_caption && ../../.venv/bin/python -m unittest test_observer)
+(cd experiments/accessibility/agent_b && .venv/bin/python -m unittest)
+```
+
+在 Ubuntu 仓库根目录运行 `bash experiments/accessibility/agent_b/run.sh --smoke` 会调用真实 DeepSeek，检查站内搜索、改词、计算器和普通搜索，Mac 端操作全部模拟。
+
+在 Mac 上运行前三组本地测试不需要访问桌面。最后的 TestHandoff 经 SSH 调用真实 DeepSeek，模拟 Mac 回执，在 B1 搜索前改口，验证 B2 只发一次正确的搜索，并检查 B3 对计算器的工具顺序。只有追加 `--execute` 才会实际打开计算器、清空当前算式并按下 89×78。
 
 ```bash
 cd experiments/accessibility
-swiftc AXCatalog.swift TestAXCatalog.swift -o /tmp/antact-catalog
+swiftc "$PWD/AXCatalog.swift" TestAXCatalog.swift -o /tmp/antact-catalog
 /tmp/antact-catalog
-swiftc AXCatalog.swift AXTransport.swift TestAXTransport.swift -o /tmp/antact-transport
+swiftc AXTransport.swift TestAXTransport.swift -o /tmp/antact-transport
 /tmp/antact-transport
-/tmp/antact-transport --live
-swiftc AXCatalog.swift AXDialogue.swift AXTransport.swift TestAXDialogue.swift -o /tmp/antact-dialogue
+swiftc "$PWD/AXCatalog.swift" AXDialogue.swift TestAXDialogue.swift -o /tmp/antact-dialogue
 /tmp/antact-dialogue
-/tmp/antact-dialogue --live
-swiftc AXCatalog.swift AXTransport.swift TestHandoff.swift -o /tmp/antact-handoff
+swiftc "$PWD/AXCatalog.swift" AXTransport.swift TestHandoff.swift -o /tmp/antact-handoff
 /tmp/antact-handoff
 ```
 
-单独测试真实语音转写时先退出占用同一块 GPU 的浮窗，再从仓库根目录运行 `bash experiments/accessibility/smoke-observer.sh`。它发送 13 段合成语音给 A，逐句打印实际文本和意图，任何意图不匹配都会返回非零状态。它不会控制应用、录音或调用 B。短句「停一下」有被转写成「听一下」的情况，后者按 `WAIT` 处理。语音停止建议说「请取消当前任务」或「停止执行」。需要立即停止时请使用浮窗的取消按钮。
+测试真实 A 时先退出占用同一块 GPU 的浮窗，在 Mac 仓库根目录运行 `bash experiments/accessibility/smoke-observer.sh`。使用合成语音，不开麦、不控制桌面、不调用 B。脚本打印实际听写和意图，出现不匹配时返回非零状态。短句「停一下」可能被听成「听一下」，建议说「请取消当前任务」，紧急时点「中断」。
 
 ---
 
