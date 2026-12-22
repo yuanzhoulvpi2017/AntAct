@@ -11,6 +11,8 @@ struct TestAXCatalog {
     }
     precondition(decode("open_app", ["name": "计算器"]) == .open("计算器"))
     precondition(decode("open_app", ["name": "App Name"]) == .open("App Name"))
+    precondition(decode("close_app", ["name": "地图"]) == .close("地图"))
+    precondition(decode("close_app", ["name": "/tmp/地图.app"]) == nil)
     precondition(decode("shell", ["command": "pwd"]) == nil)
     for label in ["", "xxx.pdf", "/tmp/n.app", "../Shell", "https://example.com", "a@b", "foo|bar", "a\nb", "a\u{202E}b"] {
       precondition(decode("open_app", ["name": label]) == nil)
@@ -24,6 +26,10 @@ struct TestAXCatalog {
     let calendar = InstalledApp(url: URL(fileURLWithPath: "/System/Applications/Calendar.app"),
                                 bundle: "com.apple.iCal", title: "日历")
     let apps = [editor, xcode, calendar]
+    let application = "Identifier:ResultCell,Section:0,Row:0,Bundle:com.apple.applications"
+    precondition(editor.matchesSpotlightSelection(identifier: application, title: "Visual Studio Code"))
+    precondition(!editor.matchesSpotlightSelection(identifier: application, title: "Xcode"))
+    precondition(!editor.matchesSpotlightSelection(identifier: "Bundle:com.apple.files", title: "Visual Studio Code"))
     for phrase in ["Visual Studio Code", "VS code", "vscode", "v s code", "VS-Code", "ＶＳ Ｃｏｄｅ"] {
       precondition(InstalledApp.matches(phrase, in: apps).map(\.url) == [editor.url])
     }
@@ -37,9 +43,9 @@ struct TestAXCatalog {
     for path in ["/tmp/Demo.app", "/Applications/Demo.app/Contents/Helper.app", "/Applications/.hidden/App.app"] {
       precondition(!InstalledApp.allowed(URL(fileURLWithPath: path)))
     }
-    let twelve = Array(repeating: "8", count: 12)
-    precondition(decode("ax_press", ["buttons": twelve]) == .press(twelve))
-    precondition(decode("ax_press", ["buttons": twelve + ["8"]]) == nil)
+    let batch = Array(repeating: "8", count: 48)
+    precondition(decode("ax_press", ["buttons": batch]) == .press(batch))
+    precondition(decode("ax_press", ["buttons": batch + ["8"]]) == nil)
     precondition(decode("ax_press", ["buttons": []]) == nil)
     precondition(decode("ax_press", ["buttons": "返回"]) == nil)
     let empty = AXCatalog()

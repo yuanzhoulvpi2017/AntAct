@@ -13,13 +13,17 @@ from PIL import Image
 
 ROUTES = ("WAIT", "NEW", "APPEND", "STOP")
 ROUTER = """判断是否把用户本句交给电脑助手。上个目标只用于理解指代，不能作为新指令。
-NEW 明确要求执行新操作，包括打开应用、点击控件、计算和搜索。
+NEW 明确要求执行新操作，包括打开或关闭应用、关窗口、点击控件、计算和搜索。先取消旧任务又提出新操作时选 NEW。
 APPEND 补充或更正上个目标，或者要求继续完成下一步。
-STOP 明确要求打断、暂停或取消当前操作。
+STOP 只要求助手中断、暂停或取消当前任务，没有新的操作要求。关闭软件或窗口属于电脑操作。
 WAIT 没有新要求，或只是咨询、否定新动作、犹豫、引用、闲聊、听不清。
 区分动作和搜索的内容，按真实意图只回答标签。
 “搜索停止服务的含义”→ NEW
 “运行日历”→ NEW
+“把窗口关了”→ NEW
+“退出地图”→ NEW
+“算了取消吧，再关掉天气和计算器”→ NEW
+“取消当前任务”→ STOP
 “点一下返回”→ NEW
 “帮我找猫咪视频”→ NEW
 “换个词”→ APPEND
@@ -33,6 +37,12 @@ WAIT 没有新要求，或只是咨询、否定新动作、犹豫、引用、闲
 “他说让我搜一下”→ WAIT
 “这要怎么操作”→ WAIT
 参考语义，独立操作选NEW，接上文补充或改口选APPEND，打断旧任务选STOP，其他一律WAIT。"""
+
+
+STOP_CHECK = (
+    "用户这句话里是否有要求操作电脑的具体新任务？例如关闭应用或窗口、打开软件、搜索都是新任务。"
+    "就算同时说取消旧任务，只要还有新任务也回答有。只要求助手暂停、取消或停止当前任务回答无。仅回答有或无。"
+)
 
 
 def contains_marker(text):
@@ -95,6 +105,11 @@ async def classify(engine, seq, text, packet):
     label = await infer(
         engine, f"route-{seq}", ROUTER, json.dumps(context, ensure_ascii=False), None, choices=choices
     )
+    if label == "STOP":
+        # A new instruction already fences the previous turn. A bare STOP
+        # would discard any remaining request in the same utterance.
+        follow_up = await infer(engine, f"stop-{seq}", STOP_CHECK, text, None, choices=("有", "无"))
+        return {"有": "NEW", "无": "STOP"}.get(follow_up, "WAIT")
     return label if label in choices else "WAIT"
 
 

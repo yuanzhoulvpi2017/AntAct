@@ -113,14 +113,23 @@ class ObserverTest(unittest.IsolatedAsyncioTestCase):
     async def test_model_decides_even_if_words_overlap(self):
         text = "我想了解停止播放的操作"
         for route in observer.ROUTES:
-            with patch.object(observer, "infer", return_value=route) as infer:
+            with patch.object(observer, "infer", side_effect=[route, "无"]) as infer:
                 result = await observer.observe(
                     None, None, None, dict(text=text, goal="听音乐", id=3), lambda **kwargs: None
                 )
                 self.assertEqual(result["intent"], route)
                 self.assertEqual(result["text"], text)
-                infer.assert_awaited_once()
-                self.assertEqual(infer.await_args.kwargs["choices"], observer.ROUTES)
+                self.assertEqual(infer.await_count, 2 if route == "STOP" else 1)
+                self.assertEqual(infer.await_args_list[0].kwargs["choices"], observer.ROUTES)
+
+    async def test_stop_with_another_action_keeps_the_entire_request(self):
+        text = "取消吧，关闭计算器、地图和天气"
+        for answer, expected in [("有", "NEW"), ("无", "STOP"), ("", "WAIT")]:
+            with patch.object(observer, "infer", side_effect=["STOP", answer]) as infer:
+                result = await observer.observe(None, None, None, dict(id=7, text=text), None)
+                self.assertEqual((result["intent"], result["text"]), (expected, text))
+                self.assertEqual(infer.await_args.args[3], text)
+                self.assertEqual(infer.await_args.kwargs["choices"], ("有", "无"))
 
     async def test_no_handoff_without_previous_goal(self):
         with patch.object(observer, "infer", return_value="APPEND") as model:

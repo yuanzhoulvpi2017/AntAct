@@ -10,7 +10,7 @@ struct TestHandoff {
     let pipe = AXTransport(.planner)
     var ready = false, calls: [[String: Any]] = [], tasks: [[String: Any]] = []
     try pipe.start { event in
-      if event["ready"] as? Bool == true { ready = event["protocol"] as? Int == 4 }
+      if event["ready"] as? Bool == true { ready = event["protocol"] as? Int == 5 }
       if let list = event["tasks"] as? [[String: Any]] { tasks = list }
       if event["tool"] != nil { calls.append(event) }
       if let error = event["error"] { print(error); exit(1) }

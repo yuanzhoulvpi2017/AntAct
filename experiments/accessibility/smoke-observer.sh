@@ -32,13 +32,17 @@ cat >> "$tmp/packets" <<'JSON'
 {"id":18,"goal":"在B站搜索旅行","text":"他刚才说打开浏览器"}
 {"id":19,"goal":"在B站搜索旅行","text":"我想知道怎么打开计算器"}
 {"id":20,"goal":"","text":"打开浏览器，进入B站，然后搜索编程教程"}
+{"id":21,"goal":"","text":"把把窗口关了"}
+{"id":22,"goal":"继续计算刚才的数字","text":"算了取消吧关闭计算器关闭地图还有关闭天气"}
+{"id":23,"goal":"打开地图","text":"请取消当前任务"}
+{"id":24,"goal":"","text":"不要关闭计算器"}
 JSON
 ssh -T -o BatchMode=yes ubuntu 'cd ~/project/AntAct && bash experiments/screen_caption/worker.sh --observer' \
   < "$tmp/packets" > "$tmp/events"
 python3 - "$tmp/events" <<'PY'
 import json, sys
 expected = "NEW NEW WAIT APPEND APPEND STOP NEW APPEND STOP STOP STOP STOP WAIT".split()
-expected += "WAIT STOP NEW APPEND WAIT WAIT NEW".split()
+expected += "WAIT STOP NEW APPEND WAIT WAIT NEW NEW NEW STOP WAIT".split()
 seen = {}
 with open(sys.argv[1]) as stream:
     for line in stream:

@@ -282,7 +282,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
 
   private func fromB(_ event: [String: Any]) {
     if event["ready"] as? Bool == true {
-      bReady = event["protocol"] as? Int == 4
+      bReady = event["protocol"] as? Int == 5
       if !bReady { panel.status("连接失败", "请同步执行服务和 Mac 客户端") }
       controls()
       return

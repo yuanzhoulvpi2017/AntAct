@@ -91,6 +91,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
                     "revise_plan",
                     "ax_snapshot",
                     "open_app",
+                    "close_app",
                     "ax_press",
                     "ax_set_value",
                     "ax_select",
@@ -330,12 +331,52 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             await server
             self.assertEqual(events[-1]["tasks"][0]["state"], "interrupted")
 
+    async def test_batch_and_normal_close_are_individual_calls(self):
+        events = []
+        turn = main.Board(events.append).start(request(1))
+        turn.revise_plan(["ax_press", "close_app"], 0)
+        buttons = [
+            "1",
+            "5",
+            "2",
+            "3",
+            "9",
+            "9",
+            "除以",
+            "3",
+            "小数点",
+            "1",
+            "4",
+            "1",
+            "5",
+            "9",
+            "2",
+            "6",
+            "等于",
+        ]
+        batch = asyncio.create_task(turn.ax_press(buttons, "other"))
+        await asyncio.sleep(0)
+        self.assertEqual(events[-1]["args"]["buttons"], buttons)
+        before = len(events)
+        for key in buttons:
+            turn.receipt(dict(id=1, call=1, receipt="step", detail=key))
+        self.assertEqual(turn.read_plan()[-1]["steps"], buttons)
+        self.assertLess(len(events) - before, len(buttons))
+        turn.receipt(dict(id=1, call=1, receipt="result", ok=True))
+        await batch
+        close = asyncio.create_task(turn.close_app("地图"))
+        await asyncio.sleep(0)
+        self.assertEqual(events[-1], dict(id=1, call=2, tool="close_app", args={"name": "地图"}))
+        turn.receipt(dict(id=1, call=2, receipt="result", ok=True, detail="已关闭地图"))
+        await close
+        self.assertEqual(turn.serial, 2)
+
     async def test_no_arbitrary_site_or_script(self):
         board = main.Board(lambda event: None)
         turn = board.start(request(1))
         await turn.ax_set_value("n1", "line\nbreak", "other")
         await turn.ax_press(["x|y"], "other")
-        await turn.ax_press(["a"] * 13, "other")
+        await turn.ax_press(["a"] * 49, "other")
         self.assertEqual(turn.serial, 0)
         for i in range(2, 20):
             board.start(request(i))

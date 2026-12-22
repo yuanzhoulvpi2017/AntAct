@@ -46,6 +46,11 @@ struct InstalledApp {
     return exact.isEmpty ? apps.filter { $0.abbreviations.contains(query) } : exact
   }
 
+  func matchesSpotlightSelection(identifier: String, title: String) -> Bool {
+    identifier.split(separator: ",").contains("Bundle:com.apple.applications")
+      && names.contains(Self.key(title))
+  }
+
   static func suggestions(_ name: String, in apps: [InstalledApp]) -> [String] {
     let query = key(name)
     guard query.count >= 2 else { return [] }
@@ -128,6 +133,7 @@ final class AXCatalog {
   }
   enum Plan: Equatable {
     case open(String)
+    case close(String)
     case press([String])
     case setValue(String, String)
     case select(String)
@@ -138,6 +144,7 @@ final class AXCatalog {
   private var origin: NSRunningApplication?
   private var apps: [InstalledApp] = []
   private var chosenApp: InstalledApp?
+  private var closing: NSRunningApplication?
   private var elements: [String: Element] = [:]
   private var revision = 0
   private var proposed: Plan?
@@ -158,13 +165,13 @@ final class AXCatalog {
   // Only decode structured tool arguments. User language never enters this parser.
   static func decode(_ tool: String, _ args: [String: Any]) throws -> Plan {
     switch tool {
-    case "open_app":
+    case "open_app", "close_app":
       if let raw = args["name"] as? String {
         let name = raw.trimmingCharacters(in: CharacterSet(charactersIn: " .。"))
-        if validName(name) { return .open(name) }
+        if validName(name) { return tool == "open_app" ? .open(name) : .close(name) }
       }
     case "ax_press":
-      if let buttons = args["buttons"] as? [String], (1...12).contains(buttons.count),
+      if let buttons = args["buttons"] as? [String], (1...48).contains(buttons.count),
          buttons.allSatisfy(validName) { return .press(buttons) }
     case "ax_set_value", "ax_select", "ax_confirm":
       guard let id = args["target"] as? String, validName(id) else { break }
@@ -183,8 +190,9 @@ final class AXCatalog {
     guard let probe = URL(string: "https://example.org/"),
       let url = NSWorkspace.shared.urlForApplication(toOpen: probe),
       url.isFileURL, url.pathExtension == "app",
-      let id = Bundle(url: url)?.bundleIdentifier else { return nil }
-    return InstalledApp(url: url, bundle: id, title: "浏览器")
+      let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return nil }
+    let local = Self.appName(bundle, fallback: url.deletingPathExtension().lastPathComponent)
+    return InstalledApp(url: url, bundle: id, title: "浏览器", aliases: [local])
   }
 
   static func unique<T>(_ items: [(String, T)]) -> [String: T] {
@@ -275,6 +283,7 @@ final class AXCatalog {
 
   static func decodeEffect(_ plan: Plan, _ args: [String: Any]) throws -> Effect {
     if case .open = plan { return .other }
+    if case .close = plan { return .other }
     guard let raw = args["effect"] as? String, let effect = Effect(rawValue: raw) else {
       throw Failure("缺少有效的操作类型 effect")
     }
@@ -288,7 +297,7 @@ final class AXCatalog {
     if declared != .other { return declared }
     let targets: [String]
     switch plan {
-    case .open, .select: return .other
+    case .open, .close, .select: return .other
     case .press(let ids): targets = ids
     case .setValue(let id, _), .confirm(let id): targets = [id]
     }
@@ -341,7 +350,7 @@ final class AXCatalog {
       (role == "AXStaticText" ? ["AXValue", "AXDescription", "AXTitle"] : ["AXDescription", "AXTitle"])
     let labels = keys.compactMap { attr(node, $0) as? String }.filter { !$0.isEmpty }
     guard !Self.protectedField(subrole, label: labels.joined(separator: " ")) else { return nil }
-    let label = String((labels.first ?? "").prefix(160)).split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+    let label = String((labels.first ?? (subrole == "AXCloseButton" ? "关闭窗口" : "")).prefix(160)).split(whereSeparator: { $0.isNewline }).joined(separator: " ")
     var actions: [String] = []
     if attr(node, "AXEnabled") as? Bool != false {
       var raw: CFArray?
@@ -366,6 +375,8 @@ final class AXCatalog {
     Self.serial += 1
     let prefix = "n\(Self.serial)_"
     var queue: [(AXUIElement, String?)] = [(window.window, nil)]
+    // Some windows expose the close button only as an attribute.
+    if let close = element(window.window, "AXCloseButton") { queue.append((close, nil)) }
     var seen = Set<AXUIElement>()
     var rows = [[String: Any]](), names: [(String, Element)] = []
     var index = 0, truncated = false
@@ -423,6 +434,7 @@ final class AXCatalog {
     elements.removeAll()
     apps.removeAll()
     chosenApp = nil
+    closing = nil
     guard AXIsProcessTrusted() else { throw Failure("请先授予辅助功能权限") }
     guard !shouldStop() else { throw Failure("已停止") }
     origin = NSWorkspace.shared.frontmostApplication
@@ -475,8 +487,22 @@ final class AXCatalog {
       guard found.count == 1 else { throw Failure("存在多个匹配应用，请指定完整名称") }
       chosenApp = app
       message = "打开「" + app.title + "」"
+    case .close(let name):
+      let running = NSWorkspace.shared.runningApplications.filter {
+        $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != getpid()
+      }
+      let available = running.compactMap { app -> InstalledApp? in
+        guard let url = app.bundleURL, let id = app.bundleIdentifier, let label = app.localizedName else { return nil }
+        return InstalledApp(url: url, bundle: id, title: label)
+      }
+      let found = InstalledApp.matches(name, in: available)
+      guard found.count == 1, let match = found.first,
+        let app = running.first(where: { $0.bundleURL == match.url && $0.bundleIdentifier == match.bundle })
+      else { throw Failure(found.isEmpty ? "未找到正在运行的指定应用" : "多个应用匹配，无法确定关闭目标") }
+      closing = app
+      message = "关闭「" + match.title + "」"
     case .press(let ids):
-      guard (1...12).contains(ids.count) else { throw Failure("按钮数量无效") }
+      guard (1...48).contains(ids.count) else { throw Failure("按钮数量无效") }
       message = "按下 " + (try ids.map { try label($0, "press") }).joined(separator: " → ")
     case .setValue(let id, let text):
       message = try "在「" + label(id, "set_value") + "」填写「" + text + "」"
@@ -489,6 +515,7 @@ final class AXCatalog {
                                document: target?.file != nil, finder: target?.app.bundleIdentifier == "com.apple.finder")
     proposed = plan
     if case .open = plan { return message }
+    if case .close = plan { return message }
     let prefix = effect == .other ? "" : effect.reason + " · "
     return prefix + (target?.app.localizedName ?? "当前应用") + " · " + message
   }
@@ -510,10 +537,7 @@ final class AXCatalog {
         try app.url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false
       else { throw Failure("应用已变化") }
       if name == "浏览器", defaultBrowser()?.url != app.url { throw Failure("默认浏览器已变化") }
-      let launch = Process()
-      launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-      launch.arguments = [app.url.path]
-      try launch.run()
+      try await launchInSpotlight(app, token: token)
       for _ in 0..<70 {
         try await Task.sleep(nanoseconds: 70_000_000)
         guard !shouldStop(), token == revision else { throw Failure("已停止") }
@@ -526,6 +550,17 @@ final class AXCatalog {
         }
       }
       throw Failure("未检测到应用的前台窗口")
+    case .close:
+      guard let app = closing, !app.isTerminated, app.terminate() else {
+        throw Failure("应用未接受正常退出请求")
+      }
+      processID = nil
+      for _ in 0..<40 {
+        try await Task.sleep(nanoseconds: 75_000_000)
+        guard !shouldStop(), token == revision else { throw Failure("已停止") }
+        if app.isTerminated { return "已关闭「" + (app.localizedName ?? "应用") + "」" }
+      }
+      throw Failure("退出尚未完成，请检查保存提示或未关闭的窗口，不要强制退出")
     case .press(let ids):
       var labels = [String]()
       for id in ids {
@@ -536,7 +571,9 @@ final class AXCatalog {
         else { throw Failure("无法按下目标按钮") }
         labels.append(item.info.label)
         onPressed(item.info.label)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        if item.info.subrole == "AXCloseButton" { processID = nil }
+        // AXPress is synchronous. Yield between controls for cancellation.
+        if labels.count < ids.count { try await Task.sleep(nanoseconds: 15_000_000) }
       }
       return "已按下 " + labels.joined(separator: " → ")
     case .setValue(let id, let text):
@@ -559,5 +596,100 @@ final class AXCatalog {
       else { throw Failure("应用未接受确认") }
       return "已确认输入"
     }
+  }
+}
+
+// Spotlight owns the search UI, but on newer macOS versions its host is Siri AI.
+// Do not submit arbitrary search results or send text to the system-wide focus.
+private extension AXCatalog {
+  func element(_ node: AXUIElement, _ key: String) -> AXUIElement? {
+    guard let value = attr(node, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+  }
+
+  func spotlightField() -> AXUIElement? {
+    guard let field = element(AXUIElementCreateSystemWide(), "AXFocusedUIElement"),
+      attr(field, "AXIdentifier") as? String == "SpotlightSearchField",
+      attr(field, "AXSubrole") as? String == "AXSearchField" else { return nil }
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(field, &pid) == .success,
+      let host = NSRunningApplication(processIdentifier: pid),
+      ["com.apple.campo", "com.apple.Spotlight"].contains(host.bundleIdentifier ?? ""),
+      host.bundleURL?.path.hasPrefix("/System/") == true else { return nil }
+    return field
+  }
+
+  func spotlightSelection(_ field: AXUIElement, _ app: InstalledApp) -> Bool {
+    guard let window = element(field, "AXWindow") else { return false }
+    var queue = [window], index = 0
+    while index < queue.count && index < 90 {
+      let node = queue[index]
+      index += 1
+      if attr(node, "AXSelected") as? Bool == true,
+         attr(node, "AXRole") as? String == "AXCell" {
+        let identifier = attr(node, "AXIdentifier") as? String ?? ""
+        let children = attr(node, "AXChildren") as? [AXUIElement] ?? []
+        guard let text = children.first(where: { attr($0, "AXRole") as? String == "AXStaticText" }),
+              let label = attr(text, "AXValue") as? String else { return false }
+        return app.matchesSpotlightSelection(identifier: identifier, title: label)
+      }
+      if let children = attr(node, "AXChildren") as? [AXUIElement] {
+        queue.append(contentsOf: children.prefix(max(0, 100 - queue.count)))
+      }
+    }
+    return false
+  }
+
+  func launchInSpotlight(_ app: InstalledApp, token: Int) async throws {
+    func pause(_ ms: UInt64) async throws {
+      try await Task.sleep(nanoseconds: ms * 1_000_000)
+      guard token == revision, !shouldStop() else { throw Failure("已停止") }
+    }
+    if spotlightField() == nil {
+      guard CGPreflightPostEventAccess(),
+        let down = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true),
+        let up = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: false)
+      else { throw Failure("无法调用聚焦搜索，请检查辅助功能权限") }
+      for event in [down, up] {
+        event.flags = .maskCommand
+        event.post(tap: .cghidEventTap)
+      }
+    }
+    for _ in 0..<30 {
+      if spotlightField() != nil { break }
+      try await pause(60)
+    }
+    guard let field = spotlightField() else { throw Failure("没有检测到聚焦搜索框，请检查 ⌘ 空格快捷键") }
+    guard let bundle = Bundle(url: app.url) else { throw Failure("应用已变化") }
+    let query = Self.appName(bundle, fallback: app.url.deletingPathExtension().lastPathComponent)
+    guard !query.isEmpty else { throw Failure("无法确定聚焦搜索名称") }
+    try await pause(180)
+    guard spotlightField() == field, writable(field, "AXValue"),
+      AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, query as CFString) == .success
+    else { throw Failure("聚焦搜索框不可用") }
+    try await pause(450)
+    for _ in 0..<24 {
+      guard spotlightField() == field, attr(field, "AXValue") as? String == query
+      else { throw Failure("聚焦搜索已失去焦点或查询已变化") }
+      if spotlightSelection(field, app) {
+        try await pause(300)
+        guard spotlightField() == field, attr(field, "AXValue") as? String == query,
+          spotlightSelection(field, app), !shouldStop() else { throw Failure("聚焦选中项已变化") }
+        // AXConfirm can report success without activating the selected result.
+        // Send Return only to the verified Spotlight process.
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(field, &pid) == .success,
+          let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false),
+          spotlightField() == field else { throw Failure("聚焦未接受打开请求") }
+        for event in [down, up] {
+          event.flags = []
+          event.postToPid(pid)
+        }
+        return
+      }
+      try await pause(110)
+    }
+    throw Failure("聚焦未选中匹配的应用，未提交搜索")
   }
 }

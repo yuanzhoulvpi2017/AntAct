@@ -25,7 +25,7 @@ struct TestAppLaunch {
     var ready = false, opened = false
     var calls = [[String: Any]](), final: String?
     try pipe.start { event in
-      if event["protocol"] as? Int == 4 { ready = true }
+      if event["protocol"] as? Int == 5 { ready = true }
       if event["tool"] != nil { calls.append(event) }
       if let rows = event["tasks"] as? [[String:Any]], let state = rows.last?["state"] as? String,
          ["failed", "wait", "interrupted", "completed"].contains(state) { final = state }

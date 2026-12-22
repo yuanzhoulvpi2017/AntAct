@@ -124,11 +124,66 @@ async def test_effects(model):
             await asyncio.gather(turn.job, return_exceptions=True)
 
 
+async def test_desktop(model):
+    """Exercise model-selected batches and closing without access to the desktop."""
+    labels = list("0123456789") + ["点", "加", "乘", "减", "除", "等于", "全部清除"]
+    keys = list("152399") + ["除", "3", "点"] + list("1415926") + ["等于"]
+    controls = [
+        dict(id=f"n1_{i}", role="AXButton", label=key, actions=["press"]) for i, key in enumerate(labels)
+    ]
+    controls.append(dict(id="n1_50", label="", role="AXButton", subrole="AXCloseButton", actions=["press"]))
+    refs = {row["id"]: row["label"] for row in controls}
+    for task, text in enumerate(
+        [
+            "在当前计算器计算 152399 除以 3.1415926 等于多少",
+            "算了取消吧，关闭计算器关闭地图还有关闭天气",
+            "把当前窗口关了",
+        ]
+    ):
+        events = asyncio.Queue()
+        turn = main.Board(events.put_nowait).start({"id": 1, "text": text, "intent": "NEW"})
+        turn.job = asyncio.create_task(turn.run(model))
+        closed = set()
+        try:
+            while True:
+                req = await asyncio.wait_for(events.get(), 20)
+                if "call" not in req:
+                    assert req["tasks"][-1]["state"] not in main.END, req["tasks"][-1]["detail"]
+                    continue
+                tool, args = req["tool"], req["args"]
+                print(task, tool, args, flush=True)
+                if tool == "ax_snapshot":
+                    turn.receipt(
+                        dict(req, receipt="result", ok=True, data=dict(app="计算器", controls=controls))
+                    )
+                elif task == 1:
+                    assert tool == "close_app"
+                    name = args["name"]
+                    assert name in {"计算器", "地图", "天气"} - closed
+                    closed.add(name)
+                    if len(closed) == 3:
+                        break
+                    turn.receipt(dict(req, receipt="result", ok=True, detail="已关闭" + name))
+                else:
+                    assert tool == "ax_press" and args["effect"] == "other"
+                    if task == 2:
+                        assert args["buttons"] == ["n1_50"]
+                    else:
+                        batch = [refs.get(key, key) for key in args["buttons"]]
+                        assert batch in (keys, ["全部清除"] + keys), batch
+                    break
+        finally:
+            turn.interrupt()
+            await asyncio.gather(turn.job, return_exceptions=True)
+
+
 async def start():
     logging.disable(logging.CRITICAL)
     model = main.build_model(os.environ["DEEPSEEK_API_KEY"])
     try:
         run = test_effects if "--effects" in sys.argv else test
+        if "--desktop" in sys.argv:
+            run = test_desktop
         await asyncio.wait_for(run(model), 100)
     finally:
         await model.client.close()
