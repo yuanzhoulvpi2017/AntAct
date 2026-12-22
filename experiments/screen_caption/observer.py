@@ -35,7 +35,13 @@ WAIT 没有新要求，或只是咨询、否定新动作、犹豫、引用、闲
 参考语义，独立操作选NEW，接上文补充或改口选APPEND，打断旧任务选STOP，其他一律WAIT。"""
 
 
-async def infer(engine, request_id, system, content, media, choices=None):
+def contains_marker(text):
+    # MiniCPM can spell audio references with ordinary tokens, even with
+    # skip_special_tokens enabled. Never extract a command from either side.
+    return "<|" in text or "|>" in text
+
+
+async def infer(engine, request_id, system, content, media, choices=None, *, plain_text=False):
     from vllm import SamplingParams
     from vllm.sampling_params import RequestOutputKind, StructuredOutputsParams
 
@@ -54,7 +60,7 @@ async def infer(engine, request_id, system, content, media, choices=None):
         max_tokens=10 if choices else 120,
         output_kind=RequestOutputKind.DELTA,
         structured_outputs=StructuredOutputsParams(choice=list(choices)) if choices else None,
-        bad_words=["<think>", "</think>"],
+        bad_words=["<think>", "</think>"] + (["<|", "|>"] if plain_text else []),
     )
     parts = []
     finished = False
@@ -67,20 +73,21 @@ async def infer(engine, request_id, system, content, media, choices=None):
     return "".join(parts).strip()
 
 
-async def transcribe(engine, seq, audio):
-    media = {"audio": (audio, 16000)}
-    text = await infer(
+async def transcribe(engine, seq, audio, *, retry=False):
+    # Greedy decoding repeats the same reference for an identical prompt.
+    # Change only the transcription cue and keep the original audio intact.
+    return await infer(
         engine,
-        f"speech-{seq}",
+        f"speech-retry-{seq}" if retry else f"speech-{seq}",
         "你负责中文听写。只输出录音原文，按顺序保留站点、关键词、数字和否定词。不要回答或执行，不补充内容。",
-        "(<audio>./</audio>)\n请听写原话。",
-        media,
+        "(<audio>./</audio>)请转写这段语音。" if retry else "(<audio>./</audio>)\n请听写原话。",
+        {"audio": (audio, 16000)},
+        plain_text=retry,
     )
-    return text
 
 
 async def classify(engine, seq, text, packet):
-    if not text.strip() or "<|" in text:
+    if not text.strip() or contains_marker(text):
         return "WAIT"
     goal = packet.get("goal", "")[:1024]
     context = {"上个目标": goal, "本句": text}
@@ -115,12 +122,24 @@ async def observe(engine, vad, check_speech, packet, send):
                 return dict(text="", intent="WAIT", error="长句结尾未听清，请重说", **metrics)
             return dict(text="", intent="WAIT", skipped="no_speech", **metrics)
         text = await transcribe(engine, seq, audio)
+        if contains_marker(text):
+            metrics["retry_reason"] = "audio_marker"
+            text = await transcribe(engine, seq, audio, retry=True)
+            if not text.strip() or contains_marker(text):
+                return dict(
+                    text="",
+                    intent="WAIT",
+                    partial=partial,
+                    skipped="invalid_transcript",
+                    error="这句没有听清，请重说",
+                    **metrics,
+                )
         # The Mac serializes segments and owns the transcript. Never route a
         # fragment, even if it sounds like a complete instruction on its own.
         if partial:
             return dict(partial=True, text=text, intent="WAIT", **metrics)
         if prefix:
-            if not text.strip() or "<|" in text or "<|" in prefix:
+            if not text.strip() or contains_marker(prefix + text):
                 return dict(text="", intent="WAIT", error="长句未听清，请重说", **metrics)
             text = prefix + text
             if len(text) > 1024:

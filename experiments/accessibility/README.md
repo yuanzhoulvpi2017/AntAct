@@ -29,6 +29,8 @@ bash set-key.sh
 
 [observer.py](../screen_caption/observer.py) 对语音先做 VAD 和听写，再与文字输入共用 MiniCPM 的语义分类。vLLM 限定输出标签，A 只决定如何传递用户原话。勾选屏幕时，A 对需要下发的语音补充一条界面摘要。[AXDialogue.swift](AXDialogue.swift) 保存原话和轮次，不以正则或关键词决定意图。
 
+若听写生成 `<|SOA|>…<|EOA|>` 之类的标记，A 会用同一段音频重新听写一次，诊断中记录 `retry_reason=audio_marker`。重听仍含标记或为空时，整句不下发，保留正在执行的任务。正常听写不增加推理次数。
+
 | A 的决定 | B 的行为 |
 |---|---|
 | `WAIT` | 不下发。旧 B 的工具调用、待确认动作和超时计时保持不变。 |

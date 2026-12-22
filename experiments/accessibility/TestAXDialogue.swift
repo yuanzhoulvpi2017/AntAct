@@ -4,6 +4,14 @@ import Foundation
 @main
 struct TestAXDialogue {
   @MainActor static func main() async throws {
+    for text in ["<|SOA|>sample_1<|EOA|>", "不要<|SOA|>打开", "EOA|>停下"] {
+      precondition(AXSpeech.containsMarker(text))
+      precondition(!AXSpeech(1).append(["partial": true, "intent": "WAIT", "text": text]))
+    }
+    precondition(!AXSpeech.containsMarker("记录到备忘录里"))
+    let split = AXSpeech(1)
+    precondition(split.append(["partial": true, "intent": "WAIT", "text": "前面<"]))
+    precondition(!split.append(["partial": true, "intent": "WAIT", "text": "|SOA"]))
     let long = AXSpeech(1)
     let part: [String: Any] = ["partial": true, "intent": "WAIT", "text": "打开天气"]
     precondition(long.append(part))

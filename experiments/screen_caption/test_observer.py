@@ -6,6 +6,63 @@ import observer
 
 
 class ObserverTest(unittest.IsolatedAsyncioTestCase):
+    async def test_spelled_audio_reference_retries_only_asr(self):
+        packet = dict(id=12, audio=base64.b64encode(bytes(3200)))
+        with patch.object(
+            observer, "infer", side_effect=["<|SOA|>sample_1<|EOA|>", "打开地图", "NEW"]
+        ) as infer:
+            result = await observer.observe(None, None, lambda *_: (None, {"speech_ms": 200}), packet, None)
+        self.assertEqual(result["text"], "打开地图")
+        self.assertEqual(result["intent"], "NEW")
+        self.assertEqual(result["retry_reason"], "audio_marker")
+        first, retry, route = infer.await_args_list
+        self.assertEqual(
+            [x.args[1] for x in (first, retry, route)], ["speech-12", "speech-retry-12", "route-12"]
+        )
+        self.assertIs(first.args[4]["audio"][0], retry.args[4]["audio"][0])
+        self.assertTrue(retry.kwargs["plain_text"])
+        self.assertNotIn("sample_1", route.args[3])
+
+    async def test_marker_retry_failure_never_dispatches_or_leaks(self):
+        for extra in [{}, {"partial": True}, {"prefix": "帮我"}]:
+            for bad in ["", "  ", "打开地图<|SOA|>", "EOA|>停下"]:
+                packet = dict(id=12, audio=base64.b64encode(bytes(3200)), image="unused", **extra)
+                with (
+                    patch.object(observer, "transcribe", side_effect=["<|SOA|>sample_1<|EOA|>", bad]) as asr,
+                    patch.object(observer, "classify") as route,
+                ):
+                    result = await observer.observe(
+                        None, None, lambda *_: (None, {"speech_ms": 200}), packet, None
+                    )
+                self.assertEqual(asr.await_count, 2)
+                route.assert_not_called()
+                self.assertEqual(result["intent"], "WAIT")
+                self.assertEqual(result["text"], "")
+                self.assertEqual(result["skipped"], "invalid_transcript")
+                self.assertNotIn("sample_1", str(result))
+                self.assertIn("error", result)
+
+    async def test_recovered_partial_only_routes_at_end(self):
+        packet = dict(id=10, audio=base64.b64encode(bytes(3200)))
+        with (
+            patch.object(observer, "transcribe", side_effect=["<|SOA|>", "不要", "打开地图"]) as asr,
+            patch.object(observer, "classify", return_value="WAIT") as route,
+        ):
+
+            def speech(*_):
+                return None, {"speech_ms": 200}
+
+            part = await observer.observe(None, None, speech, dict(packet, partial=True), None)
+            route.assert_not_called()
+            self.assertTrue(part["partial"])
+            result = await observer.observe(
+                None, None, speech, dict(packet, id=11, prefix=part["text"]), None
+            )
+            self.assertEqual(asr.await_count, 3)
+            route.assert_awaited_once()
+            self.assertEqual(route.await_args.args[2], "不要打开地图")
+            self.assertEqual(result["intent"], "WAIT")
+
     async def test_route_only_after_final_segment(self):
         def speech(*_):
             return None, {"speech_ms": 1000}

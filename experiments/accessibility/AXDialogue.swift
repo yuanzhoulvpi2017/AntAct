@@ -11,11 +11,18 @@ final class AXSpeech {
 
   func invalidate() { failed = true }
 
+  // Treat the whole transcription as invalid. Stripping a marker could turn
+  // an incomplete quotation or a negated action into a different command.
+  static func containsMarker(_ text: String) -> Bool {
+    text.contains("<|") || text.contains("|>")
+  }
+
   func append(_ event: [String: Any]) -> Bool {
     guard !failed, event["partial"] as? Bool == true,
       event["intent"] as? String == "WAIT", event["error"] == nil,
-      let text = event["text"] as? String, !text.isEmpty, !text.contains("<|"),
-      prefix.unicodeScalars.count + text.unicodeScalars.count <= 1024
+      let text = event["text"] as? String, !text.isEmpty,
+      prefix.unicodeScalars.count + text.unicodeScalars.count <= 1024,
+      !Self.containsMarker(prefix + text)
     else { invalidate(); return false }
     prefix += text
     return true

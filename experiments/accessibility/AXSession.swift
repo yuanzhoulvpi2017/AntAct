@@ -216,8 +216,8 @@ final class AXSession: NSObject, NSApplicationDelegate {
     }
     guard let id = event["id"] as? Int, let input = observing, id == input.id else { return }
     let intent = event["intent"] as? String ?? "WAIT"
-    if event["heard"] != nil {
-      guard !input.partial else { return }
+    if let heard = event["heard"] as? String {
+      guard !input.partial, !AXSpeech.containsMarker(heard) else { return }
       // A has identified an instruction. Fence B1 before the optional visual summary.
       if intent == "NEW" || intent == "APPEND" {
         revoke()
@@ -239,6 +239,10 @@ final class AXSession: NSObject, NSApplicationDelegate {
       return
     }
     let text = event["text"] as? String ?? ""
+    if input.speech != nil, AXSpeech.containsMarker(text) {
+      panel.status("未下发", "这句没有听清，请重说")
+      return
+    }
     var next = dialogue
     switch next.accept(text, intent: intent) {
     case .ignore:
