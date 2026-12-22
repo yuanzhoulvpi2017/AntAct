@@ -40,13 +40,17 @@ struct TestAXDialogue {
     flow.reset()
     precondition(flow.submitted == 0 && flow.goal.isEmpty)
     var log = AXTimeline()
-    log.record("已下发", "打开浏览器", at: 1)
-    for second in 2...10 { log.record("观测中", at: second, interval: true) }
-    log.record("未下发", "嗯", at: 11)
-    log.record("观测中", at: 12, interval: true)
-    precondition(log.rows.count == 4 && log.rows[1].start == 2 && log.rows[1].end == 10)
-    precondition(AXTimeline.timestamp(72) == "01:12")
-    for i in 13...100 { log.record("已下发", "同一句也要保留", at: i) }
+    let now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 22,
+      hour: 9, minute: 5, second: 2))!
+    log.record("已下发", "打开浏览器", at: now)
+    for status in ["观测中", "正在听", "听写中", "理解中", "观察画面", "停止聆听"] {
+      precondition(!log.record(status))
+    }
+    log.record("未下发", "嗯")
+    log.record("收音停止", "麦克风不可用")
+    precondition(log.rows.count == 3 && log.rows.last?.title == "收音停止")
+    precondition(AXTimeline.timestamp(log.rows[0].time) == "09:05:02")
+    for _ in 1...100 { log.record("已下发", "同一句也要保留") }
     precondition(log.rows.count == 80)
     print("PASS model routing, handoff, stale dispatch, timeline")
   }

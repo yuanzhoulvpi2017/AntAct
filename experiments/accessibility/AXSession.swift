@@ -180,12 +180,12 @@ final class AXSession: NSObject, NSApplicationDelegate {
     message["tasks"] = Array(tasks.suffix(3))
     controls()
     if input.partial { panel.status("正在听") }
-    else { panel.status(input.speech == nil ? "理解中" : "听写中", transient: true) }
+    else { panel.status(input.speech == nil ? "理解中" : "听写中") }
     do { try a.send(message) }
     catch {
       input.speech?.invalidate()
       observing = nil
-      panel.status("未下发", "A 连接失败")
+      panel.status("未下发", "语音与指令服务连接失败")
       observeNext()
       return
     }
@@ -195,7 +195,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
       input.speech?.invalidate()
       observing = nil
       if pendingScene == id { revoke() }
-      panel.status("未下发", "A 超时")
+      panel.status("未下发", "指令识别超时")
       observeNext()
     }
   }
@@ -204,13 +204,14 @@ final class AXSession: NSObject, NSApplicationDelegate {
     if event["offline"] != nil {
       aReady = false
       discardInputs()
-      micError("A 已离线")
+      micError("指令识别服务已离线")
       return
     }
     if event["ready"] as? Bool == true {
       aReady = event["protocol"] as? Int == 2 && event["segmented"] as? Bool == true
       controls()
-      panel.status(aReady ? "已就绪" : "需同步 Ubuntu")
+      if aReady { panel.status("已就绪") }
+      else { panel.status("连接失败", "请同步 Ubuntu 和 Mac 客户端") }
       return
     }
     guard let id = event["id"] as? Int, let input = observing, id == input.id else { return }
@@ -221,7 +222,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
       if intent == "NEW" || intent == "APPEND" {
         revoke()
         pendingScene = id
-        panel.status("观察画面", transient: true)
+        panel.status("观察画面")
       }
       return
     }
@@ -242,11 +243,11 @@ final class AXSession: NSObject, NSApplicationDelegate {
     switch next.accept(text, intent: intent) {
     case .ignore:
       if let error = event["error"] as? String { panel.status("未下发", error) }
-      else if text.isEmpty { panel.status("观测中") }
+      else if text.isEmpty { panel.status(listening ? "观测中" : "已就绪") }
       else { panel.status("未下发", text) }
     case .stop: cancel(manual: false, phrase: text)
     case .plan:
-      guard bReady else { panel.status("未下发", "B 已离线"); return }
+      guard bReady else { panel.status("未下发", "执行服务已离线"); return }
       revoke()
       var packet = next.packet()
       packet["scene"] = event["scene"] as? String ?? ""
@@ -269,7 +270,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
       do { try await Task.sleep(nanoseconds: 45_000_000_000) } catch { return }
       if id == revision && active && proposal == nil {
         revoke()
-        panel.status("已中断", "B 长时间未响应")
+        panel.status("已中断", "执行服务长时间未响应")
         controls()
       }
     }
@@ -278,7 +279,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
   private func fromB(_ event: [String: Any]) {
     if event["ready"] as? Bool == true {
       bReady = event["protocol"] as? Int == 3
-      if !bReady { panel.status("请同步 B 和 Mac 客户端") }
+      if !bReady { panel.status("连接失败", "请同步执行服务和 Mac 客户端") }
       controls()
       return
     }
@@ -287,7 +288,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
       revoke()
       discardInputs()
       stopMic()
-      panel.status("B 已离线")
+      panel.status("连接中断", "执行服务已离线")
       return
     }
     if let rows = event["tasks"] as? [[String: Any]] {

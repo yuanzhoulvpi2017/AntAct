@@ -58,19 +58,27 @@ struct AXDialogue {
 
 struct AXTimeline {
   struct Row: Equatable {
-    var start: Int, end: Int
+    let time: Date
     let title: String, detail: String
   }
   private(set) var rows = [Row]()
-  mutating func record(_ title: String, _ detail: String = "", at time: Int, interval: Bool = false) {
-    if interval, let last = rows.last, last.title == title, last.detail == detail {
-      rows[rows.count - 1].end = max(time, last.end)
-    } else {
-      rows.append(Row(start: time, end: time, title: title, detail: detail))
-      if rows.count > 80 { rows.removeFirst() }
-    }
+
+  // Activity without content lives in the header only.
+  @discardableResult
+  mutating func record(_ title: String, _ detail: String = "", at time: Date = Date()) -> Bool {
+    guard !detail.isEmpty else { return false }
+    rows.append(Row(time: time, title: title, detail: detail))
+    if rows.count > 80 { rows.removeFirst() }
+    return true
   }
-  static func timestamp(_ t: Int) -> String {
-    String(format: "%02d:%02d", t / 60, t % 60)
-  }
+
+  private static let clock: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = .autoupdatingCurrent
+    formatter.dateFormat = "HH:mm:ss"
+    return formatter
+  }()
+
+  static func timestamp(_ time: Date) -> String { clock.string(from: time) }
 }

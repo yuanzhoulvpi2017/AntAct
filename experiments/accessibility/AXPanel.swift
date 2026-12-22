@@ -35,16 +35,14 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   private let left = Canvas(), right = Canvas()
   private let leftScroll = NSScrollView(), rightScroll = NSScrollView()
   private let alert = Canvas()
-  private var note: NSTextField!, leftState: NSTextField!, rightState: NSTextField!, elapsed: NSTextField!
+  private var note: NSTextField!, leftState: NSTextField!, rightState: NSTextField!, clock: NSTextField!
   private let ink = NSColor(0xF3F5FA), muted = NSColor(0xA2AAB9), dim = NSColor(0x8792A5)
   private let teal = NSColor(0x6DE3C3), violet = NSColor(0xBAACFF), amber = NSColor(0xF9C57C)
   private let red = NSColor(0xFF9397), card = NSColor(0x1C2029), line = NSColor(0x313642)
-  private let start = ProcessInfo.processInfo.systemUptime
   private var timeline = AXTimeline()
   private var timer: Timer?
   private var aConnected = false
-  private var lastStatus = ""
-  private var second: Int { Int(ProcessInfo.processInfo.systemUptime - start) }
+  private var resumeObservation = false
   private let width: CGFloat, col: CGFloat, height: CGFloat
 
   @discardableResult
@@ -132,7 +130,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     let logo = add(root, Canvas(), 12, 8, 24, 24, NSColor(0x203D3B), 7)
     icon(logo, "waveform", 3, 3, 18, teal)
     label(root, "AntAct", 42, 9, 68, 16, ink, .bold)
-    elapsed = label(root, "00:00", 112, 12, 82, 12, muted, .medium, mono: true)
+    clock = label(root, AXTimeline.timestamp(Date()), 112, 12, 82, 12, muted, .medium, mono: true)
     for (i, toggle) in [continuousToggle, screenToggle].enumerated() {
       toggle.setButtonType(.switch)
       toggle.title = i == 0 ? "连续聆听" : "带屏幕"
@@ -150,10 +148,8 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
       let box = add(root, Canvas(), isA ? 10 : 18 + col, 40, col, height - 98, card, 11)
       box.layer?.borderColor = NSColor(0x292F3A).cgColor
       box.layer?.borderWidth = 1
-      let accent = isA ? teal : violet
-      let tag = add(box, Canvas(), 11, 8, 21, 21, accent.withAlphaComponent(0.12), 6)
-      label(tag, isA ? "A" : "B", 0, 2, 21, 13, accent, .bold, align: .center)
-      label(box, isA ? "观察时间线" : "共享计划", 38, 8, 116, 15, ink, .semibold)
+      icon(box, isA ? "text.bubble" : "checklist", 12, 9, 18, isA ? teal : violet)
+      label(box, isA ? "指令记录" : "执行计划", 35, 8, 116, 15, ink, .semibold)
       let state = label(box, "", col - 157, 10, 145, 12, muted, .medium, align: .right)
       if isA { leftState = state } else { rightState = state }
       add(box, Canvas(), 11, 36, col - 22, 1, line)
@@ -187,6 +183,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
            NSColor(0x70512F), #selector(approve))
     alert.isHidden = true
     controls(a: false, b: false, listening: false, active: false)
+    drawTimeline()
     updateTasks([])
     status("正在连接")
   }
@@ -199,50 +196,50 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   }
 
   private func tick() {
-    elapsed.stringValue = AXTimeline.timestamp(second)
-    if listening && !["正在听", "听写中", "理解中", "观察画面"].contains(lastStatus) {
-      status("观测中")
-    }
+    clock.stringValue = AXTimeline.timestamp(Date())
+    if listening && resumeObservation { status("观测中") }
   }
 
-  func status(_ title: String, _ detail: String = "", transient: Bool = false) {
-    lastStatus = title
+  func status(_ title: String, _ detail: String = "") {
     leftState.stringValue = title
     leftState.textColor = aConnected ? teal : muted
-    if transient { return }
-    timeline.record(title, detail, at: second, interval: detail.isEmpty)
-    drawTimeline()
+    resumeObservation = !detail.isEmpty || title == "开始聆听"
+    if timeline.record(title, detail) { drawTimeline() }
+  }
+
+  private func emptyState(_ view: NSView, _ scroll: NSScrollView, _ symbol: String, _ text: String) {
+    let y = max(6, scroll.contentSize.height / 2 - 25)
+    icon(view, symbol, col / 2 - 16, y, 28, dim)
+    label(view, text, 0, y + 32, col - 4, 14, muted, .medium, align: .center)
   }
 
   private func drawTimeline() {
     let atTop = leftScroll.contentView.bounds.minY < 3
     left.subviews.forEach { $0.removeFromSuperview() }
+    if timeline.rows.isEmpty { emptyState(left, leftScroll, "text.bubble", "暂无指令") }
     var y: CGFloat = 8
     for (index, row) in timeline.rows.reversed().enumerated() {
-      let tone = ["已下发", "已补充"].contains(row.title) ? teal :
-        (row.title == "已中断" ? amber : muted)
-      let time = AXTimeline.timestamp(row.start) +
-        (row.end > row.start ? " – " + AXTimeline.timestamp(row.end) : "")
+      let tone: NSColor
+      switch row.title {
+      case "已下发", "已补充": tone = teal
+      case "已中断": tone = amber
+      case "未下发": tone = muted
+      default: tone = red
+      }
       let top = y
       add(left, Canvas(), 12, y + 6, 7, 7, tone, 3.5)
-      let status = label(left, row.title, 26, y, col - 169, 13, tone, .semibold)
-      let stamp = label(left, time, col - 143, y + 1, 126, 12, dim, .medium, align: .right, mono: true)
-      y += 19
-      if !row.detail.isEmpty {
-        status.sizeToFit()
-        let end = stamp.frame.maxX
-        stamp.sizeToFit()
-        stamp.frame.origin.x = end - stamp.frame.width
-        let x = status.frame.maxX + 6
-        let available = stamp.frame.minX - 6 - x
-        let detail = label(left, row.detail, 26, y, col - 44, 14, ink, lines: 4)
-        if !row.detail.contains("\n") && detail.cell!.cellSize.width <= available {
-          detail.frame = NSRect(x: x, y: top - 1, width: available, height: 21)
-        } else {
-          y += detail.frame.height
-        }
+      let status = label(left, row.title, 26, y, 80, 13, tone, .semibold)
+      status.sizeToFit()
+      let stamp = label(left, AXTimeline.timestamp(row.time), col - 86, y + 1, 69,
+                        12, dim, .medium, align: .right, mono: true)
+      let x = status.frame.maxX + 6
+      let available = stamp.frame.minX - 4 - x
+      let detail = label(left, row.detail, 26, y + 18, col - 44, 14,
+                         row.title == "未下发" ? muted : ink, lines: 4)
+      if !row.detail.contains("\n") && detail.cell!.cellSize.width <= available {
+        detail.frame = NSRect(x: x, y: top - 1, width: available, height: 21)
       }
-      y += 9
+      y = detail.frame.maxY + 7
       if index + 1 < timeline.rows.count {
         add(left, Canvas(), 15, top + 15, 1, y - top - 11, line)
       }
@@ -259,27 +256,21 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
       "completed": ("已完成", teal), "interrupted": ("已中断", amber), "failed": ("失败", red),
       "pending": ("待执行", dim), "wait": ("未完成", amber)
     ]
-    if tasks.isEmpty {
-      let y = max(6, rightScroll.contentSize.height / 2 - 30)
-      icon(right, "checklist", col / 2 - 19, y, 34, dim)
-      label(right, "等待指令", 0, y + 38, col - 4, 15, muted, .medium, align: .center)
-    }
+    if tasks.isEmpty { emptyState(right, rightScroll, "checklist", "等待指令") }
     var y: CGFloat = 9
     for (index, row) in tasks.reversed().enumerated() {
       let state = row["state"] as? String ?? ""
       let (status, tint) = phases[state] ?? ("等待", muted)
-      let id = row["id"] as? Int ?? 0
-      let parent = row["supersedes"] as? Int ?? 0
       if index > 0 { add(right, Canvas(), 10, y, col - 24, 1, line); y += 9 }
-      let title = (index == 0 ? "本轮" : (index == 1 ? "上一轮" : "历史")) + "  B\(id)"
-        + (parent > 0 ? "  ·  接手 B\(parent)" : "")
-      label(right, title, 9, y, col - 98, 12, index == 0 ? violet : dim, .semibold)
-      let badge = add(right, Canvas(), col - 73, y - 2, 57, 20, tint.withAlphaComponent(0.10), 7)
+      let title = index == 0 ? "本轮" : (index == 1 ? "上一轮" : "历史")
+      let turn = label(right, title, 9, y + 1, 48, 12, index == 0 ? violet : dim, .semibold)
+      turn.sizeToFit()
+      let badge = add(right, Canvas(), col - 73, y - 1, 57, 20, tint.withAlphaComponent(0.10), 7)
       label(badge, status, 0, 2, 57, 12, tint, .semibold, align: .center)
-      y += 20
-      let goal = label(right, row["text"] as? String ?? "", 9, y, col - 25, 15,
-                       index == 0 ? ink : muted, .semibold, lines: 3)
-      y += goal.frame.height + 2
+      let x = turn.frame.maxX + 6
+      let goal = label(right, row["text"] as? String ?? "", x, y - 1, badge.frame.minX - x - 6,
+                       15, index == 0 ? ink : muted, .semibold, lines: 3)
+      y = max(goal.frame.maxY, badge.frame.maxY) + 4
       if state == "completed", let answer = row["answer"] as? String, !answer.isEmpty {
         y += label(right, answer, 9, y, col - 26, 14, teal, .medium, lines: 5).frame.height + 4
       }
@@ -347,7 +338,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
 
   private func refreshControls() {
     entry.isEnabled = ready
-    entry.placeholderString = ready ? (active ? "补充要求，或输入新的指令…" : "输入指令，按回车发送…") : "正在连接 A 和 B…"
+    entry.placeholderString = ready ? (active ? "补充要求，或输入新的指令…" : "输入指令，按回车发送…") : "正在连接…"
     send.isEnabled = ready
     mic.isEnabled = ready || listening
     mic.title = listening ? "停止聆听" : (continuous ? "开始聆听" : "说一句")
