@@ -44,7 +44,7 @@ bash set-key.sh
 
 ## AgentScope 工具与共享计划
 
-[B 的实现](agent_b/main.py) 每轮新建一个 AgentScope `Agent`，每个 `AgentState` 绑定同一个会话的 `TaskContext`。每个计划版本是一条 `Task`，元数据包含 `plan_id`、接手来源、步骤、状态和部分按键回执。所有 B 都能查看本次会话的完整计划，不按 plan_id 隔离。首条提示和浮窗显示最近 12 轮，更早记录通过工具分页读取。A 仍接收最近 3 轮。重启后不会自动恢复。Mac 和 B 使用协议 5，A 仍使用协议 2。
+[B 的实现](agent_b/main.py) 每轮新建一个 AgentScope `Agent`，每个 `AgentState` 绑定同一个会话的 `TaskContext`。每个计划版本是一条 `Task`，元数据包含 `plan_id`、接手来源、步骤、状态和部分按键回执。所有 B 都能查看本次会话的完整计划，不按 plan_id 隔离。首条提示和浮窗显示最近 12 轮，更早记录通过工具分页读取。A 仍接收最近 3 轮。重启后不会自动恢复。Mac 和 B 使用协议 6，A 仍使用协议 2。
 
 | 注册到 Toolkit 的工具 | 实际行为 |
 |---|---|
@@ -55,9 +55,12 @@ bash set-key.sh
 | `close_app` | 按名称匹配唯一的运行中应用，请求正常退出并核实结果。 |
 | `ax_snapshot` | 读取前台控件编号、角色、名称、可用动作、静态文字及选择状态。 |
 | `ax_press` | 按编号或唯一名称按下按钮。同屏最多 48 键一次提交，保留重复按键。Mac 每次按下前重新核对目标，允许中途打断。 |
+| `ax_move` | 用当前快照编号与方向 up 或 down，调用系统提供的向上或向下移动动作。每次移动一位，核实顺序后返回。 |
 | `ax_set_value` | 向可写的输入框填写单行文本，不模拟键盘输入。 |
 | `ax_select` | 选中支持写入 AXSelected 的项目。 |
 | `ax_confirm` | 对支持 AXConfirm 的输入控件执行确认。 |
+
+排序时，B 按同一 `move_group` 中的 `order` 查看从上到下的顺序，选择支持 `move_up` 或 `move_down` 的控件。Mac 只识别中文简体和英文的原生移动动作，按角色和横向位置分列，操作后重新读取同列，核实相邻两项交换且其余顺序不变。控件重名、缺少相邻项或顺序无法核实时返回错误。只有拖动手势的列表暂不支持。
 
 一次工具失败后，当前轮继续运行，浮窗暂时显示「调整中」。B 会收到失败工具、调用号、具体错误、执行状态和本次已按下的按钮。`not_started` 表示操作尚未开始，`unknown` 表示可能已部分生效。Mac 清除失效的控件快照，保留原有的前台应用校验和确认要求。
 
@@ -92,8 +95,7 @@ B 在每个控件操作上标注 `effect`，Mac 根据实际控件和文档上�
 
 ## 验证
 
-在 Ubuntu 仓库根目录执行 `bash experiments/accessibility/agent_b/run.sh --smoke --desktop`，用真实 DeepSeek 和模拟桌面验证长算式批量输入、关闭多个应用和仅关当前窗口，不会操作真实桌面。
-
+在 Ubuntu 仓库根目录执行 `bash experiments/accessibility/agent_b/run.sh --smoke --desktop`，用真实 DeepSeek 和模拟桌面验证长算式批量输入、关闭多个应用和仅关当前窗口，不会操作真实桌面。使用 `bash experiments/accessibility/agent_b/run.sh --smoke --reorder` 测试 B 在模拟路线中选择方向、单次移动并报告完成。
 
 在 Ubuntu 仓库根目录运行离线测试，B 的测试使用真实 AgentScope 和模拟的 DeepSeek HTTP 响应。
 

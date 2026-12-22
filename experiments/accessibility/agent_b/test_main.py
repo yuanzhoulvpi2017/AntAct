@@ -93,6 +93,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
                     "open_app",
                     "close_app",
                     "ax_press",
+                    "ax_move",
                     "ax_set_value",
                     "ax_select",
                     "ax_confirm",
@@ -101,7 +102,9 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             )
             for tool in received[0]["tools"]:
                 fn = tool["function"]
-                if fn["name"] in {"ax_press", "ax_select", "ax_set_value", "ax_confirm"}:
+                if fn["name"] == "ax_move":
+                    self.assertEqual(set(fn["parameters"]["properties"]["direction"]["enum"]), {"up", "down"})
+                if fn["name"] in {"ax_press", "ax_move", "ax_select", "ax_set_value", "ax_confirm"}:
                     params = fn["parameters"]
                     self.assertIn("effect", params["required"])
                     self.assertEqual(
@@ -218,6 +221,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
                 ("file_change", turn.ax_set_value("n2", "文档", "file_change")),
                 ("send_email", turn.ax_confirm("n3", "send_email")),
                 ("other", turn.ax_select("n4", "other")),
+                ("file_change", turn.ax_move("n5", "down", "file_change")),
             ],
             1,
         ):
@@ -230,6 +234,21 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(job.done())
             turn.receipt(dict(id=1, call=i, receipt="result", ok=True, detail="模拟回执"))
             await job
+
+    async def test_move_requires_verified_receipt(self):
+        events = []
+        turn = main.Board(events.append).start(request(1))
+        turn.revise_plan(["ax_move"], 0)
+        await turn.ax_move("n1_3", "delete", "other")
+        self.assertEqual(turn.serial, 0)
+        job = asyncio.create_task(turn.ax_move("n1_3", "up", "other"))
+        await asyncio.sleep(0)
+        self.assertEqual(events[-1]["tool"], "ax_move")
+        self.assertEqual(events[-1]["args"], dict(target="n1_3", direction="up", effect="other"))
+        turn.receipt(dict(id=1, call=1, receipt="result", ok=False, error="未核实顺序", execution="unknown"))
+        self.assertEqual((await job)["error"], "未核实顺序")
+        self.assertEqual(turn.meta["state"], "recovering")
+        self.assertFalse(any(i["state"] == "completed" for i in turn.meta["items"]))
 
     async def test_wrong_call_confirm_failure_and_duplicate(self):
         events = []

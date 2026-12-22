@@ -177,6 +177,56 @@ async def test_desktop(model):
             await asyncio.gather(turn.job, return_exceptions=True)
 
 
+async def test_reorder(model):
+    """A button advertises press as well as actual reordering. Use only synthetic data."""
+    events = asyncio.Queue()
+    turn = main.Board(events.put_nowait).start(
+        {"id": 1, "text": "调整当前路线，先去西湖再去灵隐寺，起点不变", "intent": "NEW"}
+    )
+    turn.job = asyncio.create_task(turn.run(model))
+    stops = ["我的位置", "灵隐寺", "西湖", "添加停靠站"]
+    refs = {}
+    moved = False
+    try:
+        while True:
+            req = await asyncio.wait_for(events.get(), 25)
+            if "call" not in req:
+                state = req["tasks"][-1]["state"]
+                if state in main.END:
+                    assert state == "completed" and moved, req["tasks"][-1]["detail"]
+                    print("PASS reorder", stops, flush=True)
+                    return
+                continue
+            tool, args = req["tool"], req["args"]
+            print(tool, args, flush=True)
+            if tool == "ax_snapshot":
+                controls = []
+                refs = {f"n{req['call']}_{i}": i for i in range(len(stops))}
+                for ref, i in refs.items():
+                    actions = ["press"] + (["move_up"] if i else []) + (["move_down"] if i < 3 else [])
+                    controls.append(
+                        dict(
+                            id=ref,
+                            label=f"对{stops[i]}重新排序",
+                            role="AXButton",
+                            actions=actions,
+                            move_group=1,
+                            order=i + 1,
+                        )
+                    )
+                data = dict(app="地图", controls=controls)
+                turn.receipt(dict(req, receipt="result", ok=True, data=data))
+            else:
+                assert tool == "ax_move" and not moved and args["effect"] == "other"
+                assert (refs[args["target"]], args["direction"]) in {(1, "down"), (2, "up")}
+                stops[1], stops[2] = stops[2], stops[1]
+                moved = True
+                turn.receipt(dict(req, receipt="result", ok=True, detail="已核实顺序 " + " → ".join(stops)))
+    finally:
+        turn.interrupt()
+        await asyncio.gather(turn.job, return_exceptions=True)
+
+
 async def start():
     logging.disable(logging.CRITICAL)
     model = main.build_model(os.environ["DEEPSEEK_API_KEY"])
@@ -184,6 +234,8 @@ async def start():
         run = test_effects if "--effects" in sys.argv else test
         if "--desktop" in sys.argv:
             run = test_desktop
+        if "--reorder" in sys.argv:
+            run = test_reorder
         await asyncio.wait_for(run(model), 100)
     finally:
         await model.client.close()

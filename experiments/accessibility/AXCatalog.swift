@@ -131,10 +131,43 @@ final class AXCatalog {
     let node: AXUIElement
     let info: Control
   }
+  enum Direction: String, CaseIterable {
+    case up, down
+    var action: String { "move_" + rawValue }
+    var title: String { self == .up ? "向上移动" : "向下移动" }
+
+    // macOS includes opaque target/selector metadata in custom action names.
+    // Use the exact handle from this control, never a model-supplied action.
+    func native(in names: [String]) -> String? {
+      let english = self == .up ? "move up" : "move down"
+      let matches = names.filter { name in
+        guard name.hasPrefix("Name:") else { return false }
+        let label = name.dropFirst(5).prefix { $0 != "\n" }
+        return label == title || label.lowercased() == english
+      }
+      return matches.count == 1 ? matches[0] : nil
+    }
+
+    func reordered(_ labels: [String], at index: Int) -> [String]? {
+      let next = index + (self == .up ? -1 : 1)
+      guard labels.indices.contains(index), labels.indices.contains(next),
+        Set(labels).count == labels.count else { return nil }
+      var result = labels
+      result.swapAt(index, next)
+      return result
+    }
+  }
+  private struct MoveRow {
+    let id: String, label: String, role: String
+    let snapshotIndex: Int
+    let point: CGPoint
+    var column: String { "\(role)-\(point.x.rounded())" }
+  }
   enum Plan: Equatable {
     case open(String)
     case close(String)
     case press([String])
+    case move(String, Direction)
     case setValue(String, String)
     case select(String)
     case confirm(String)
@@ -146,6 +179,7 @@ final class AXCatalog {
   private var chosenApp: InstalledApp?
   private var closing: NSRunningApplication?
   private var elements: [String: Element] = [:]
+  private var moveRows: [MoveRow] = []
   private var revision = 0
   private var proposed: Plan?
   private var effect = Effect.other
@@ -173,6 +207,11 @@ final class AXCatalog {
     case "ax_press":
       if let buttons = args["buttons"] as? [String], (1...48).contains(buttons.count),
          buttons.allSatisfy(validName) { return .press(buttons) }
+    case "ax_move":
+      if let id = args["target"] as? String, validName(id),
+        let raw = args["direction"] as? String, let direction = Direction(rawValue: raw) {
+        return .move(id, direction)
+      }
     case "ax_set_value", "ax_select", "ax_confirm":
       guard let id = args["target"] as? String, validName(id) else { break }
       if tool == "ax_select" { return .select(id) }
@@ -299,6 +338,9 @@ final class AXCatalog {
     switch plan {
     case .open, .close, .select: return .other
     case .press(let ids): targets = ids
+    case .move(let id, _):
+      if document || finder { return .fileChange }
+      targets = [id]
     case .setValue(let id, _), .confirm(let id): targets = [id]
     }
     for id in targets {
@@ -342,6 +384,19 @@ final class AXCatalog {
     return AXUIElementIsAttributeSettable(node, attribute as CFString, &result) == .success && result.boolValue
   }
 
+  private func actionNames(_ node: AXUIElement) -> [String] {
+    var raw: CFArray?
+    AXUIElementCopyActionNames(node, &raw)
+    return raw as? [String] ?? []
+  }
+
+  private func position(_ node: AXUIElement) -> CGPoint? {
+    var point = CGPoint.zero
+    guard let value = attr(node, "AXPosition"), CFGetTypeID(value) == AXValueGetTypeID(),
+      AXValueGetValue(value as! AXValue, .cgPoint, &point), point.x.isFinite, point.y.isFinite else { return nil }
+    return point
+  }
+
   private func info(_ node: AXUIElement, role: String) -> Control? {
     let subrole = attr(node, "AXSubrole") as? String ?? ""
     let editor = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
@@ -353,12 +408,15 @@ final class AXCatalog {
     let label = String((labels.first ?? (subrole == "AXCloseButton" ? "关闭窗口" : "")).prefix(160)).split(whereSeparator: { $0.isNewline }).joined(separator: " ")
     var actions: [String] = []
     if attr(node, "AXEnabled") as? Bool != false {
-      var raw: CFArray?
-      AXUIElementCopyActionNames(node, &raw)
-      let supported = raw as? [String] ?? []
+      let supported = actionNames(node)
       if editor && writable(node, "AXValue") { actions.append("set_value") }
       if editor && supported.contains("AXConfirm") { actions.append("confirm") }
       if supported.contains("AXPress") && !editor { actions.append("press") }
+      if !editor && !label.isEmpty {
+        for direction in Direction.allCases where direction.native(in: supported) != nil {
+          actions.append(direction.action)
+        }
+      }
       if writable(node, "AXSelected") { actions.append("select") }
     }
     guard !actions.isEmpty || !label.isEmpty else { return nil }
@@ -398,6 +456,10 @@ final class AXCatalog {
         if !control.subrole.isEmpty { row["subrole"] = control.subrole }
         if let parent { row["parent"] = parent }
         if let selected = attr(node, "AXSelected") as? Bool { row["selected"] = selected }
+        if Direction.allCases.contains(where: { control.actions.contains($0.action) }),
+          let point = position(node) {
+          moveRows.append(MoveRow(id: id, label: control.label, role: role, snapshotIndex: rows.count, point: point))
+        }
         rows.append(row)
         ancestor = id
         let element = Element(node: node, info: control)
@@ -419,6 +481,15 @@ final class AXCatalog {
         if items.count == limit { truncated = true }
       }
     }
+    // AX tree traversal need not match visual order. Export only relative positions.
+    moveRows.sort { $0.point.y < $1.point.y }
+    let columns = Dictionary(grouping: moveRows, by: \.column)
+    for (group, key) in columns.keys.sorted().enumerated() {
+      for (index, item) in columns[key, default: []].enumerated() {
+        rows[item.snapshotIndex]["move_group"] = group + 1
+        rows[item.snapshotIndex]["order"] = index + 1
+      }
+    }
     if !truncated {
       for (name, element) in Self.unique(names) {
         elements[name] = element
@@ -432,6 +503,7 @@ final class AXCatalog {
     revision += 1
     proposed = nil
     elements.removeAll()
+    moveRows.removeAll()
     apps.removeAll()
     chosenApp = nil
     closing = nil
@@ -504,6 +576,8 @@ final class AXCatalog {
     case .press(let ids):
       guard (1...48).contains(ids.count) else { throw Failure("按钮数量无效") }
       message = "按下 " + (try ids.map { try label($0, "press") }).joined(separator: " → ")
+    case .move(let id, let direction):
+      message = try direction.title + "「" + label(id, direction.action) + "」"
     case .setValue(let id, let text):
       message = try "在「" + label(id, "set_value") + "」填写「" + text + "」"
     case .select(let id):
@@ -576,6 +650,8 @@ final class AXCatalog {
         if labels.count < ids.count { try await Task.sleep(nanoseconds: 15_000_000) }
       }
       return "已按下 " + labels.joined(separator: " → ")
+    case .move(let id, let direction):
+      return try await move(id, direction, token: token)
     case .setValue(let id, let text):
       let item = try resolve(id, "set_value")
       if writable(item.node, "AXFocused") {
@@ -596,6 +672,41 @@ final class AXCatalog {
       else { throw Failure("应用未接受确认") }
       return "已确认输入"
     }
+  }
+
+  private func move(_ id: String, _ direction: Direction, token: Int) async throws -> String {
+    let item = try resolve(id, direction.action)
+    guard let window = target, let row = moveRows.first(where: { $0.id == id }),
+      position(item.node) == row.point else { throw Failure("无法核实原位置，请重新读取界面") }
+    let column = moveRows.filter { $0.column == row.column }
+    guard let index = column.firstIndex(where: { $0.id == id }),
+      Set(column.map(\.point.y)).count == column.count,
+      let expected = direction.reordered(column.map(\.label), at: index),
+      let native = direction.native(in: actionNames(item.node))
+    else { throw Failure("缺少相邻项、项目重名或方向不可用，请重新读取界面") }
+    let neighbor = column[index + (direction == .up ? -1 : 1)]
+    guard let adjacent = elements[neighbor.id], position(adjacent.node) == neighbor.point,
+      info(adjacent.node, role: neighbor.role) == adjacent.info,
+      attr(adjacent.node, "AXHidden") as? Bool != true,
+      element(adjacent.node, "AXWindow") == window.window
+    else { throw Failure("相邻项已变化，请重新读取界面") }
+    try check(window)
+    guard AXUIElementPerformAction(item.node, native as CFString) == .success
+    else { throw Failure("应用未接受移动操作，请重新读取界面") }
+
+    // Only observe during animation. Retrying a successful action could move twice.
+    for delay in [150, 250, 400] {
+      try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000)
+      guard revision == token else { throw Failure("已停止") }
+      try check(window)
+      let fresh = AXCatalog()
+      _ = try fresh.scan(window)
+      let after = fresh.moveRows.filter { $0.column == row.column }
+      if after.map(\.label) == expected, Set(after.map(\.point.y)).count == after.count {
+        return "已核实" + direction.title + "「" + row.label + "」，当前顺序 " + expected.joined(separator: " → ")
+      }
+    }
+    throw Failure("系统已接收移动，但未核实预期顺序。请重新读取界面，先核实再决定下一步")
   }
 }
 

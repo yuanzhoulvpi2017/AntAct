@@ -48,7 +48,27 @@ struct TestAXCatalog {
     precondition(decode("ax_press", ["buttons": batch + ["8"]]) == nil)
     precondition(decode("ax_press", ["buttons": []]) == nil)
     precondition(decode("ax_press", ["buttons": "返回"]) == nil)
+    let move = AXCatalog.Plan.move("n1_2", .up)
+    precondition(decode("ax_move", ["target":"n1_2", "direction":"up"]) == move)
+    precondition(decode("ax_move", ["target":"n1_2", "direction":"down"]) == .move("n1_2", .down))
+    for key in ["向上移动", "AXPress", "delete", "Name:删除\nTarget:0x0", ""] {
+      precondition(decode("ax_move", ["target":"n1_2", "direction":key]) == nil)
+    }
+    let up = AXCatalog.Direction.up, down = AXCatalog.Direction.down
+    let action = "Name:向上移动\nTarget:0x0\nSelector:(null)"
+    let english = "Name:Move Down\nTarget:0x0\nSelector:(null)"
+    let actions = ["AXPress", "Name:删除\nTarget:0x0", "Name:向上移动并删除", action, english]
+    precondition(up.native(in: actions) == action && down.native(in: actions) == english)
+    precondition(up.native(in: actions + [action]) == nil)
+    precondition(up.native(in: ["AXPress", "Name:向上移动并删除"]) == nil)
+    let rows = ["起点", "甲", "乙", "添加"]
+    let swapped = ["起点", "乙", "甲", "添加"]
+    precondition(up.reordered(rows, at: 2) == swapped && down.reordered(rows, at: 1) == swapped)
+    precondition(up.reordered(rows, at: 0) == nil && down.reordered(rows, at: 3) == nil)
+    precondition(up.reordered(["甲", "甲"], at: 1) == nil)
     let empty = AXCatalog()
+    precondition((try? empty.describe(move)) == nil)
+    precondition((try? AXCatalog.decodeEffect(move, [:])) == nil)
     precondition((try? empty.describe(.open("计算器"))) == nil)
     precondition((try? empty.describe(.press(["返回"]))) == nil)
     precondition(decode("web_search", ["site": "", "query": "北京天气"]) == nil)
@@ -76,7 +96,7 @@ struct TestAXCatalog {
     precondition((try? AXCatalog.decodeEffect(.open("浏览器"), [:])) == .other)
     for category in [AXCatalog.Effect.fileChange, .sendMessage, .sendEmail, .other] {
       precondition((try? AXCatalog.decodeEffect(press, ["effect": category.rawValue])) == category)
-      for action in [press, .setValue("n1", "内容"), .confirm("n1"), .select("n1")] {
+      for action in [press, move, .setValue("n1", "内容"), .confirm("n1"), .select("n1")] {
         precondition(effect(action, "继续", category) == category)
       }
     }
@@ -84,6 +104,7 @@ struct TestAXCatalog {
       precondition(effect(press, name) == .other)
     }
     precondition(effect(.open("浏览器"), "") == .other)
+    precondition(effect(move, "测试", file: true) == .fileChange)
     precondition(effect(.setValue("n1", "删除文件，发送邮件"), "搜索", subrole: "AXSearchField", file: true) == .other)
     precondition(effect(.confirm("n1"), "城市或机场", subrole: "AXSearchField") == .other)
     precondition(effect(.setValue("n1", "草稿"), "消息", role: "AXTextArea") == .other)
