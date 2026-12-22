@@ -29,7 +29,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   private var ready = false, listening = false, active = false
   private let panel: ActionWindow
   private let root = Canvas()
-  private let entry = NSTextField()
+  private let input = Canvas(), entry = NSTextField()
   private let send = NSButton(), mic = NSButton(), cancel = NSButton(), confirm = NSButton()
   private let screenToggle = NSButton(), continuousToggle = NSButton()
   private let left = Canvas(), right = Canvas()
@@ -102,14 +102,14 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     view.contentTintColor = color
     view.target = self
     view.action = action
-    add(parent, view, x, y, w, 34, fill, 9)
+    add(parent, view, x, y, w, 30, fill, 7)
   }
 
   override init() {
     let area = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
-    width = min(872, area.width - 24)
-    col = floor((width - 48) / 2)
-    height = min(532, area.height - 24)
+    width = min(820, area.width - 24)
+    col = floor((width - 28) / 2)
+    height = min(328, area.height - 24)
     panel = ActionWindow(contentRect: NSRect(x: area.midX - width / 2, y: area.minY + 18,
       width: width, height: height), styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
       backing: .buffered, defer: false)
@@ -129,28 +129,36 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     root.wantsLayer = true
     root.layer?.backgroundColor = panel.backgroundColor.cgColor
     root.layer?.cornerRadius = 16
-    let logo = add(root, Canvas(), 20, 15, 30, 30, NSColor(0x203D3B), 9)
-    icon(logo, "waveform", 4, 4, 22, teal)
-    label(root, "AntAct", 59, 17, 102, 19, ink, .bold)
-    elapsed = label(root, "00:00", width - 161, 21, 80, 13, muted, .medium, align: .right, mono: true)
-    add(root, Canvas(), width - 66, 20, 1, 19, line)
+    let logo = add(root, Canvas(), 12, 8, 24, 24, NSColor(0x203D3B), 7)
+    icon(logo, "waveform", 3, 3, 18, teal)
+    label(root, "AntAct", 42, 9, 68, 16, ink, .bold)
+    elapsed = label(root, "00:00", 112, 12, 82, 12, muted, .medium, mono: true)
+    for (i, toggle) in [continuousToggle, screenToggle].enumerated() {
+      toggle.setButtonType(.switch)
+      toggle.title = i == 0 ? "连续聆听" : "带屏幕"
+      toggle.font = .systemFont(ofSize: 13, weight: .medium)
+      toggle.target = self
+      toggle.action = #selector(changeMode)
+      add(root, toggle, width - 226 + CGFloat(i) * 94, 8, 92, 24)
+    }
+    add(root, Canvas(), width - 48, 12, 1, 16, line)
     let close = NSButton()
-    button(root, close, "", "xmark", width - 56, 13, 36, muted, .clear, #selector(quit))
+    button(root, close, "", "xmark", width - 41, 5, 32, muted, .clear, #selector(quit))
     close.setAccessibilityLabel("退出")
     close.toolTip = "退出"
     for isA in [true, false] {
-      let box = add(root, Canvas(), isA ? 18 : 30 + col, 60, col, height - 183, card, 16)
+      let box = add(root, Canvas(), isA ? 10 : 18 + col, 40, col, height - 98, card, 11)
       box.layer?.borderColor = NSColor(0x292F3A).cgColor
       box.layer?.borderWidth = 1
       let accent = isA ? teal : violet
-      let tag = add(box, Canvas(), 16, 15, 26, 26, accent.withAlphaComponent(0.12), 8)
-      label(tag, isA ? "A" : "B", 0, 4, 26, 14, accent, .bold, align: .center)
-      label(box, isA ? "观察时间线" : "共享计划", 50, 17, 140, 16, ink, .semibold)
-      let state = label(box, "", col - 166, 20, 147, 12, muted, .medium, align: .right)
+      let tag = add(box, Canvas(), 11, 8, 21, 21, accent.withAlphaComponent(0.12), 6)
+      label(tag, isA ? "A" : "B", 0, 2, 21, 13, accent, .bold, align: .center)
+      label(box, isA ? "观察时间线" : "共享计划", 38, 8, 116, 15, ink, .semibold)
+      let state = label(box, "", col - 157, 10, 145, 12, muted, .medium, align: .right)
       if isA { leftState = state } else { rightState = state }
-      add(box, Canvas(), 16, 55, col - 32, 1, line)
+      add(box, Canvas(), 11, 36, col - 22, 1, line)
       let scroll = isA ? leftScroll : rightScroll
-      add(box, scroll, 2, 60, col - 4, box.bounds.height - 70)
+      add(box, scroll, 2, 38, col - 4, box.bounds.height - 43)
       scroll.drawsBackground = false
       scroll.hasVerticalScroller = true
       scroll.autohidesScrollers = true
@@ -158,10 +166,10 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
       scroll.documentView = isA ? left : right
     }
 
-    let input = add(root, Canvas(), 18, height - 109, width - 36, 52, card, 13)
+    add(root, input, 10, height - 50, width - 20, 40, card, 10)
     input.layer?.borderWidth = 1
     input.layer?.borderColor = NSColor(0x383F4E).cgColor
-    icon(input, "text.cursor", 15, 16, 20, muted)
+    button(input, mic, "说一句", "mic.fill", 5, 5, 96, teal, NSColor(0x203D3B), #selector(toggleMic))
     entry.delegate = self
     entry.isBordered = false
     entry.drawsBackground = false
@@ -169,23 +177,13 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     entry.font = .systemFont(ofSize: 15)
     entry.textColor = ink
     entry.setAccessibilityLabel("文字指令")
-    add(input, entry, 44, 15, width - 195, 25)
-    button(input, send, "发送", "arrow.up", width - 127, 9, 81, ink, NSColor(0x5B51CC), #selector(submit))
-    button(root, mic, "说一句", "mic.fill", 18, height - 46, 112, teal, NSColor(0x203D3B), #selector(toggleMic))
-    for (i, toggle) in [continuousToggle, screenToggle].enumerated() {
-      toggle.setButtonType(.switch)
-      toggle.title = i == 0 ? "连续聆听" : "带屏幕"
-      toggle.font = .systemFont(ofSize: 13, weight: .medium)
-      toggle.target = self
-      toggle.action = #selector(changeMode)
-      add(root, toggle, 150 + CGFloat(i) * 108, height - 41, 102, 24)
-    }
-    button(root, cancel, "中断", "stop.fill", width - 111, height - 46, 93, red,
+    add(input, entry, 111, 10, 1, 22)
+    button(input, send, "发送", "arrow.up", input.bounds.width - 77, 5, 72, ink, NSColor(0x5B51CC), #selector(submit))
+    button(input, cancel, "中断", "stop.fill", send.frame.minX - 77, 5, 72, red,
            NSColor(0x3B262F), #selector(cancelRequest))
-    add(root, alert, 18, height - 201, width - 36, 77, NSColor(0x3A3226), 12)
-    note = label(alert, "", 14, 10, width - 192, 13, amber, .medium, lines: 3)
-    note.frame.size.height = 59
-    button(alert, confirm, "确认执行", "checkmark", width - 167, 21, 116, ink,
+    add(root, alert, 10, 0, width - 20, 40, NSColor(0x3A3226), 10)
+    note = label(alert, "", 12, 6, width - 158, 13, amber, .medium, lines: 3)
+    button(alert, confirm, "确认执行", "checkmark", width - 134, 5, 104, ink,
            NSColor(0x70512F), #selector(approve))
     alert.isHidden = true
     controls(a: false, b: false, listening: false, active: false)
@@ -219,23 +217,35 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   private func drawTimeline() {
     let atTop = leftScroll.contentView.bounds.minY < 3
     left.subviews.forEach { $0.removeFromSuperview() }
-    var y: CGFloat = 12
-    for row in timeline.rows.reversed() {
+    var y: CGFloat = 8
+    for (index, row) in timeline.rows.reversed().enumerated() {
       let tone = ["已下发", "已补充"].contains(row.title) ? teal :
         (row.title == "已中断" ? amber : muted)
       let time = AXTimeline.timestamp(row.start) +
         (row.end > row.start ? " – " + AXTimeline.timestamp(row.end) : "")
-      add(left, Canvas(), 22, y + 5, 8, 8, tone, 4)
-      label(left, row.title, 42, y - 1, 130, 13, tone, .semibold)
-      label(left, time, col - 166, y, 143, 12, dim, .medium, align: .right, mono: true)
       let top = y
-      y += 22
+      add(left, Canvas(), 12, y + 6, 7, 7, tone, 3.5)
+      let status = label(left, row.title, 26, y, col - 169, 13, tone, .semibold)
+      let stamp = label(left, time, col - 143, y + 1, 126, 12, dim, .medium, align: .right, mono: true)
+      y += 19
       if !row.detail.isEmpty {
-        let field = label(left, row.detail, 42, y, col - 68, 14, ink, lines: 4)
-        y += field.frame.height + 4
+        status.sizeToFit()
+        let end = stamp.frame.maxX
+        stamp.sizeToFit()
+        stamp.frame.origin.x = end - stamp.frame.width
+        let x = status.frame.maxX + 6
+        let available = stamp.frame.minX - 6 - x
+        let detail = label(left, row.detail, 26, y, col - 44, 14, ink, lines: 4)
+        if !row.detail.contains("\n") && detail.cell!.cellSize.width <= available {
+          detail.frame = NSRect(x: x, y: top - 1, width: available, height: 21)
+        } else {
+          y += detail.frame.height
+        }
       }
-      if row != timeline.rows.first { add(left, Canvas(), 25.5, top + 17, 1, y - top + 3, line) }
-      y += 18
+      y += 9
+      if index + 1 < timeline.rows.count {
+        add(left, Canvas(), 15, top + 15, 1, y - top - 11, line)
+      }
     }
     left.setFrameSize(NSSize(width: col - 4, height: max(leftScroll.contentSize.height, y)))
     if atTop { left.scroll(.zero) }
@@ -250,26 +260,26 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
       "pending": ("待执行", dim), "wait": ("未完成", amber)
     ]
     if tasks.isEmpty {
-      let y = max(35, rightScroll.contentSize.height / 2 - 49)
+      let y = max(6, rightScroll.contentSize.height / 2 - 30)
       icon(right, "checklist", col / 2 - 19, y, 34, dim)
-      label(right, "等待指令", 0, y + 47, col - 4, 15, muted, .medium, align: .center)
+      label(right, "等待指令", 0, y + 38, col - 4, 15, muted, .medium, align: .center)
     }
-    var y: CGFloat = 11
+    var y: CGFloat = 9
     for (index, row) in tasks.reversed().enumerated() {
       let state = row["state"] as? String ?? ""
       let (status, tint) = phases[state] ?? ("等待", muted)
       let id = row["id"] as? Int ?? 0
       let parent = row["supersedes"] as? Int ?? 0
-      if index > 0 { add(right, Canvas(), 16, y, col - 36, 1, line); y += 16 }
+      if index > 0 { add(right, Canvas(), 10, y, col - 24, 1, line); y += 9 }
       let title = (index == 0 ? "本轮" : (index == 1 ? "上一轮" : "历史")) + "  B\(id)"
         + (parent > 0 ? "  ·  接手 B\(parent)" : "")
-      label(right, title, 15, y, col - 127, 12, index == 0 ? violet : dim, .semibold)
-      let badge = add(right, Canvas(), col - 88, y - 3, 66, 23, tint.withAlphaComponent(0.10), 7)
-      label(badge, status, 0, 3, 66, 12, tint, .semibold, align: .center)
-      y += 26
-      let goal = label(right, row["text"] as? String ?? "", 15, y, col - 38, 15,
+      label(right, title, 9, y, col - 98, 12, index == 0 ? violet : dim, .semibold)
+      let badge = add(right, Canvas(), col - 73, y - 2, 57, 20, tint.withAlphaComponent(0.10), 7)
+      label(badge, status, 0, 2, 57, 12, tint, .semibold, align: .center)
+      y += 20
+      let goal = label(right, row["text"] as? String ?? "", 9, y, col - 25, 15,
                        index == 0 ? ink : muted, .semibold, lines: 3)
-      y += goal.frame.height + 8
+      y += goal.frame.height + 2
       let items = row["items"] as? [[String: Any]] ?? []
       for item in items {
         let key = item["state"] as? String ?? "pending"
@@ -277,19 +287,19 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
         let symbol = ["completed": "checkmark.circle.fill", "running": "circle.dotted",
                       "failed": "xmark.circle", "interrupted": "pause.circle",
                       "proposed": "exclamationmark.circle"][key] ?? "circle"
-        icon(right, symbol, 17, y + 1, 16, color)
-        let field = label(right, item["title"] as? String ?? "", 39, y, col - 127,
+        icon(right, symbol, 11, y + 1, 15, color)
+        let field = label(right, item["title"] as? String ?? "", 30, y, col - 105,
                           13, key == "pending" ? dim : muted, lines: 3)
-        label(right, name, col - 85, y, 62, 12, color, align: .right)
-        y += field.frame.height + 7
+        label(right, name, col - 78, y, 62, 12, color, align: .right)
+        y += field.frame.height + 2
       }
       if let steps = row["steps"] as? [String], !steps.isEmpty && state != "completed" {
-        y += label(right, "已按下   " + steps.joined(separator: " · "), 16, y, col - 42, 12, teal, lines: 2).frame.height + 6
+        y += label(right, "已按下   " + steps.joined(separator: " · "), 9, y, col - 26, 12, teal, lines: 2).frame.height + 6
       }
       if ["failed","wait"].contains(state), let reason = row["detail"] as? String {
-        y += label(right, reason, 16, y, col - 42, 12, tint, lines: 3).frame.height + 5
+        y += label(right, reason, 9, y, col - 26, 12, tint, lines: 3).frame.height + 5
       }
-      y += 12
+      y += 6
     }
     right.setFrameSize(NSSize(width: col - 4, height: max(rightScroll.contentSize.height, y)))
     if atTop { right.scroll(.zero) }
@@ -311,13 +321,25 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
 
   func approval(_ text: String?) {
     alert.isHidden = text == nil
-    // Keep the current plan and the latest observation visible above approval.
-    for scroll in [leftScroll, rightScroll] {
-      scroll.frame.size.height = height - 253 - (text == nil ? 0 : 83)
-    }
     note.stringValue = text ?? ""
     note.toolTip = text
     confirm.isEnabled = text != nil
+    if text != nil {
+      let bounds = NSRect(x: 0, y: 0, width: note.frame.width, height: 100)
+      let linesHeight = min(59, ceil(note.cell!.cellSize(forBounds: bounds).height) + 2)
+      let h = max(40, linesHeight + 12)
+      alert.frame.size.height = h
+      alert.frame.origin.y = input.frame.minY - h - 7
+      note.frame.size.height = linesHeight
+      note.frame.origin.y = floor((h - linesHeight) / 2)
+      confirm.frame.origin.y = floor((h - confirm.frame.height) / 2)
+    }
+    // Keep the current plan and the latest observation visible above approval.
+    for scroll in [leftScroll, rightScroll] {
+      guard let box = scroll.superview else { continue }
+      let bottom = text == nil ? box.bounds.height : alert.frame.minY - box.frame.minY
+      scroll.frame.size.height = max(0, bottom - scroll.frame.minY - 5)
+    }
   }
 
   private func refreshControls() {
@@ -330,6 +352,8 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     continuousToggle.isEnabled = !listening
     screenToggle.isEnabled = !listening
     cancel.isHidden = !active && !listening
+    let trailing = cancel.isHidden ? send : cancel
+    entry.frame.size.width = max(0, trailing.frame.minX - entry.frame.minX - 8)
   }
   private func releaseFocus() {
     panel.makeFirstResponder(nil)
