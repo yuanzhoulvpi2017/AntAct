@@ -78,6 +78,18 @@ struct TestAXCatalog {
     }
     precondition(decode("ax_select", ["target":"n1_2"]) == .select("n1_2"))
     precondition(decode("ax_confirm", ["target":"n1_2"]) == .confirm("n1_2"))
+    for role in ["AXTextField", "AXComboBox"] {
+      precondition(AXCatalog.allowsReturn(role: role, expected: "查询", current: "查询", age: 10))
+      precondition(!AXCatalog.allowsReturn(role: role, expected: "查询", current: "已修改", age: 10))
+      precondition(!AXCatalog.allowsReturn(role: role, expected: "查询", current: nil, age: 10))
+      precondition(!AXCatalog.allowsReturn(role: role, expected: "查询", current: "查询", age: 121))
+      precondition(!AXCatalog.allowsReturn(role: role, expected: "", current: "", age: 1))
+    }
+    for role in ["AXButton", "AXTextArea", "AXSecureTextField"] {
+      precondition(!AXCatalog.allowsReturn(role: role, expected: "查询", current: "查询", age: 1))
+    }
+    precondition((try? empty.describe(.press(["Return"]))) == nil)
+    precondition(decode("ax_key", ["key":"Return"]) == nil)
     precondition((try? empty.describe(.setValue("n1","北京"))) == nil)
     precondition((try? empty.describe(.select("n1"))) == nil)
     precondition(AXCatalog.protectedField("AXSecureTextField", label: ""))

@@ -59,7 +59,9 @@ bash set-key.sh
 | `ax_move` | 用当前快照编号与方向 up 或 down，调用系统提供的向上或向下移动动作。每次移动一位，核实顺序后返回。 |
 | `ax_set_value` | 向可写的输入框填写单行文本，不模拟键盘输入。 |
 | `ax_select` | 选中支持写入 AXSelected 的项目。 |
-| `ax_confirm` | 对支持 AXConfirm 的输入控件执行确认。 |
+| `ax_confirm` | 对最新快照中支持 `confirm` 的输入框提交。优先用原生 AXConfirm，`confirm_via=return` 表示可向指定应用发送一次回车。 |
+
+填写和提交是两个动作。填写后，B 重新读取界面，决定是否确认输入。对于没有 AXConfirm 的可写单行文本框或组合框，Mac 仅对本会话最近 120 秒内由 AntAct 填写的控件提供回车。提交前再次检查前台进程、窗口、控件、焦点和内容。因为回车可能触发发送消息、发邮件或文件操作，它与原生确认共用同一套确认策略。回车只发往目标进程，不广播，也不自动重发。B 需要再次查看界面确认结果。
 
 排序时，B 按同一 `move_group` 中的 `order` 查看从上到下的顺序，选择支持 `move_up` 或 `move_down` 的控件。Mac 只识别中文简体和英文的原生移动动作，按角色和横向位置分列，操作后重新读取同列，核实相邻两项交换且其余顺序不变。控件重名、缺少相邻项或顺序无法核实时返回错误。只有拖动手势的列表暂不支持。
 
@@ -95,6 +97,8 @@ B 在每个控件操作上标注 `effect`，Mac 根据实际控件和文档上�
 原始语音与可选截图只发给 Ubuntu 的 A。B 会将用户指令、共享计划、选用的画面摘要、前台界面中的控件描述、静态文字和回执发给 DeepSeek。快照跳过安全输入框，不读取编辑框现有值。界面上的静态文字仍可能含有隐私信息。原始 AX 快照不写入共享计划，B 的回答和操作记录可能包含读到的内容。Mac 的录音、可选截图和诊断记录保留在项目 `temp/`，只保留今天和昨天，沿用[清理规则](../screen_caption/README.md)。
 
 ## 验证
+
+在 Ubuntu 仓库根目录执行 `bash experiments/accessibility/agent_b/run.sh --smoke --return`，用真实 DeepSeek 和模拟输入框验证一次性提交，以及下一轮补充「然后回车」的情况。不会访问实际浏览器。
 
 在 Ubuntu 仓库根目录执行 `bash experiments/accessibility/agent_b/run.sh --smoke --desktop`，用真实 DeepSeek 和模拟桌面验证长算式批量输入、关闭多个应用和仅关当前窗口，不会操作真实桌面。使用 `bash experiments/accessibility/agent_b/run.sh --smoke --reorder` 测试 B 在模拟路线中选择方向、单次移动并报告完成。
 

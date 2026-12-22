@@ -22,6 +22,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
   private var revision: Int { dialogue.revision }
   private var active = false, lastCall = 0
   private var snapshot: AXCatalog?
+  private let recentInput = AXCatalog.RecentInput()
   private var resolvingAlternative = false
   private var observedPID: pid_t?
   private var proposal: (Int, Int, AXCatalog, AXCatalog.Plan, String)?
@@ -89,6 +90,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
   }
 
   private func cancel(manual: Bool, phrase: String = "") {
+    recentInput.clear()
     try? records?.log("cancel", ["id": revision])
     revoke()
     dialogue.reset()
@@ -339,7 +341,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
                           inventory: [InstalledApp]? = nil) {
     do {
       if tool == "ax_snapshot" {
-        let catalog = AXCatalog()
+        let catalog = AXCatalog(recent: recentInput)
         let data = try catalog.capture(includeApps: false, expectedPID: observedPID)
         observedPID = catalog.processID
         snapshot = catalog
@@ -347,7 +349,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
         return
       }
       let plan = try AXCatalog.decode(tool, args)
-      let catalog = snapshot ?? AXCatalog()
+      let catalog = snapshot ?? AXCatalog(recent: recentInput)
       snapshot = nil
       let effect = try AXCatalog.decodeEffect(plan, args)
       if case .open(let name) = plan {

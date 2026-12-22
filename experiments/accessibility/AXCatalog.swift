@@ -126,6 +126,28 @@ final class AXCatalog {
     let role: String, subrole: String, label: String
     let actions: [String]
     let hints: [String]
+    var usesReturn = false
+  }
+  // Shared only within one Mac session. Never send editor values or AX handles to B.
+  final class RecentInput {
+    fileprivate var field: (node: AXUIElement, window: AXUIElement, value: String, time: TimeInterval)?
+    func clear() { field = nil }
+  }
+  private let recent: RecentInput
+
+  init(recent: RecentInput = RecentInput()) { self.recent = recent }
+
+  static func allowsReturn(role: String, expected: String, current: String?, age: TimeInterval) -> Bool {
+    ["AXTextField", "AXComboBox"].contains(role) && (0...120).contains(age)
+      && !expected.isEmpty && expected == current
+  }
+
+  private func canReturn(_ node: AXUIElement, role: String) -> Bool {
+    guard let field = recent.field, field.node == node, let target, field.window == target.window,
+      attr(node, "AXFocused") as? Bool == true, element(target.root, "AXFocusedUIElement") == node
+    else { return false }
+    return Self.allowsReturn(role: role, expected: field.value, current: attr(node, "AXValue") as? String,
+                             age: ProcessInfo.processInfo.systemUptime - field.time)
   }
   private struct Element {
     let node: AXUIElement
@@ -407,10 +429,16 @@ final class AXCatalog {
     guard !Self.protectedField(subrole, label: labels.joined(separator: " ")) else { return nil }
     let label = String((labels.first ?? (subrole == "AXCloseButton" ? "关闭窗口" : "")).prefix(160)).split(whereSeparator: { $0.isNewline }).joined(separator: " ")
     var actions: [String] = []
+    var usesReturn = false
     if attr(node, "AXEnabled") as? Bool != false {
       let supported = actionNames(node)
       if editor && writable(node, "AXValue") { actions.append("set_value") }
-      if editor && supported.contains("AXConfirm") { actions.append("confirm") }
+      if editor && supported.contains("AXConfirm") {
+        actions.append("confirm")
+      } else if actions.contains("set_value") && canReturn(node, role: role) {
+        usesReturn = true
+        actions.append("confirm")
+      }
       if supported.contains("AXPress") && !editor { actions.append("press") }
       if !editor && !label.isEmpty {
         for direction in Direction.allCases where direction.native(in: supported) != nil {
@@ -424,7 +452,7 @@ final class AXCatalog {
       attr(node, $0) as? String
     }).filter { !$0.isEmpty && $0.utf8.count <= 120 }
     return Control(role: role, subrole: subrole, label: label, actions: actions,
-                   hints: hints)
+                   hints: hints, usesReturn: usesReturn)
   }
 
   // Read a bounded window tree. Never export editor values, secure controls or AX handles.
@@ -454,6 +482,7 @@ final class AXCatalog {
         let id = prefix + String(index)
         var row: [String: Any] = ["id": id, "role": role, "label": control.label, "actions": control.actions]
         if !control.subrole.isEmpty { row["subrole"] = control.subrole }
+        if control.usesReturn { row["confirm_via"] = "return" }
         if let parent { row["parent"] = parent }
         if let selected = attr(node, "AXSelected") as? Bool { row["selected"] = selected }
         if Direction.allCases.contains(where: { control.actions.contains($0.action) }),
@@ -583,7 +612,8 @@ final class AXCatalog {
     case .select(let id):
       message = try "选择「" + label(id, "select") + "」"
     case .confirm(let id):
-      message = try "确认「" + label(id, "confirm") + "」的输入"
+      let field = try resolve(id, "confirm").info
+      message = field.usesReturn ? "在「" + field.label + "」按回车" : "确认「" + field.label + "」的输入"
     }
     effect = Self.confirmation(plan, declared: declared, controls: elements.mapValues { $0.info },
                                document: target?.file != nil, finder: target?.app.bundleIdentifier == "com.apple.finder")
@@ -600,6 +630,10 @@ final class AXCatalog {
     proposed = nil
     let token = revision
     try Task.checkCancellation()
+    switch plan {
+    case .setValue, .confirm: break
+    default: recent.clear()
+    }
     switch plan {
     case .open(let name):
       guard let origin, !origin.isTerminated,
@@ -658,8 +692,12 @@ final class AXCatalog {
         _ = AXUIElementSetAttributeValue(item.node, kAXFocusedAttribute as CFString, kCFBooleanTrue)
       }
       let field = try resolve(id, "set_value")
+      recent.clear()
       guard AXUIElementSetAttributeValue(field.node, kAXValueAttribute as CFString, text as CFString) == .success
       else { throw Failure("应用不接受 AXValue 写入") }
+      if let target, ["AXTextField", "AXComboBox"].contains(field.info.role) {
+        recent.field = (field.node, target.window, text, ProcessInfo.processInfo.systemUptime)
+      }
       return "已填写「" + item.info.label + "」"
     case .select(let id):
       let item = try resolve(id, "select")
@@ -667,7 +705,22 @@ final class AXCatalog {
       else { throw Failure("应用未接受选择") }
       return "已选择「" + item.info.label + "」"
     case .confirm(let id):
+      defer { recent.clear() }
       let item = try resolve(id, "confirm")
+      if item.info.usesReturn {
+        var pid: pid_t = 0
+        guard let target, AXUIElementGetPid(item.node, &pid) == .success, pid == target.app.processIdentifier,
+          let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
+          let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false),
+          canReturn(item.node, role: item.info.role)
+        else { throw Failure("焦点或输入内容已变化，未发送回车") }
+        try check(target)
+        for event in [down, up] {
+          event.flags = []
+          event.postToPid(pid)
+        }
+        return "已向「" + item.info.label + "」发送一次回车，请读取界面核实结果，不要重复提交"
+      }
       guard AXUIElementPerformAction(item.node, kAXConfirmAction as CFString) == .success
       else { throw Failure("应用未接受确认") }
       return "已确认输入"

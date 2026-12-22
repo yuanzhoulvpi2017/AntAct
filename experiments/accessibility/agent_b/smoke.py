@@ -227,6 +227,61 @@ async def test_reorder(model):
         await asyncio.gather(turn.job, return_exceptions=True)
 
 
+async def test_return(model):
+    """Real AgentScope decisions, synthetic single-line field, no browser or keyboard."""
+    for follow_up in (False, True):
+        events = asyncio.Queue()
+        board = main.Board(events.put_nowait)
+        query = "星空摄影"
+        text = f"在当前浏览器搜索{query}"
+        if follow_up:
+            first = board.start({"id": 1, "text": text, "intent": "NEW"})
+            first.update("wait", "地址栏已填写星空摄影，尚未提交")
+            text = "对，然后回车。"
+        turn = board.start({"id": 2, "text": text, "intent": "NEW"})
+        turn.job = asyncio.create_task(turn.run(model))
+        filled, submitted, verified, target = follow_up, False, False, None
+        try:
+            while True:
+                req = await asyncio.wait_for(events.get(), 25)
+                if "call" not in req:
+                    task = req["tasks"][-1]
+                    if task["id"] == 2 and task["state"] in main.END:
+                        assert task["state"] == "completed" and verified, task["detail"]
+                        break
+                    continue
+                tool, args = req["tool"], req["args"]
+                print("follow-up", follow_up, tool, args, flush=True)
+                if tool == "ax_snapshot":
+                    target = f"n{req['call']}_22"
+                    field = dict(id=target, role="AXTextField", label="地址和搜索栏", actions=["set_value"])
+                    controls = [field, dict(id="icon", role="AXButton", label="搜索图标", actions=["press"])]
+                    if submitted:
+                        controls.append(dict(role="AXStaticText", label=query + " - Google 搜索"))
+                        verified = True
+                    elif filled:
+                        field.update(actions=["set_value", "confirm"], confirm_via="return")
+                    data = dict(app="Google Chrome", controls=controls)
+                    turn.receipt(dict(req, receipt="result", ok=True, data=data))
+                    continue
+                assert target and not submitted and args["target"] == target and args["effect"] == "other"
+                if not filled:
+                    assert tool == "ax_set_value" and args["value"] == query
+                    filled, detail = True, "已填写「地址和搜索栏」"
+                else:
+                    assert tool == "ax_confirm"
+                    submitted, detail = (
+                        True,
+                        "已向「地址和搜索栏」发送一次回车，请读取界面核实结果，不要重复提交",
+                    )
+                target = None
+                turn.receipt(dict(req, receipt="result", ok=True, detail=detail))
+        finally:
+            turn.interrupt()
+            await asyncio.gather(turn.job, return_exceptions=True)
+    print("PASS submit and follow-up Return")
+
+
 async def start():
     logging.disable(logging.CRITICAL)
     model = main.build_model(os.environ["DEEPSEEK_API_KEY"])
@@ -236,6 +291,8 @@ async def start():
             run = test_desktop
         if "--reorder" in sys.argv:
             run = test_reorder
+        if "--return" in sys.argv:
+            run = test_return
         await asyncio.wait_for(run(model), 100)
     finally:
         await model.client.close()
