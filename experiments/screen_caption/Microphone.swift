@@ -12,6 +12,10 @@ final class Microphone {
   private var speech = Data()
   private var loud = 0
   private var quiet = 0
+  private var noiseLevel = 0.003
+  private var speechLevel = 0.0
+  private var pauseSum = 0.0
+  private let pauseFrames = 8
   var onVoiceStart: () -> Void = {}
   // Opt in to streaming one utterance. Only onPhrase closes it after silence.
   var onSegment: ((Data) -> Void)?
@@ -39,6 +43,32 @@ final class Microphone {
       }
       return sqrt(energy / 1600)
     }
+  }
+
+  // Use separate onset and release levels for continuous commands. Estimate
+  // background from idle frames only, so a sustained vowel cannot raise it.
+  private func isVoiced(_ volume: Double) -> Bool {
+    guard onSegment != nil else { return volume >= 0.003 }
+    if !speaking {
+      let onset = max(0.003, noiseLevel * 2.2)
+      if volume < onset {
+        noiseLevel += 0.2 * (min(volume, 0.008) - noiseLevel)
+        return false
+      }
+      return true
+    }
+    // A user may start speaking before we have sampled any room tone.
+    // Keep a bounded margin relative to recent speech during the pause.
+    let release = max(0.003, 1.7 * noiseLevel, min(0.012, 0.14 * speechLevel))
+    guard volume >= release else {
+      // Use a completed pause to seed the next onset if the room got louder.
+      pauseSum += volume
+      if quiet + 1 == pauseFrames { noiseLevel = min(0.008, pauseSum / Double(pauseFrames)) }
+      return false
+    }
+    pauseSum = 0
+    speechLevel += 0.2 * (volume - speechLevel)
+    return true
   }
 
   // Prefer a quiet boundary. Retain enough audio for a meaningful final
@@ -100,10 +130,10 @@ final class Microphone {
       samples.removeFirst(bytes)
       chunks += 1
       rms = level(block)
-      let voiced = rms >= 0.003
+      let voiced = isVoiced(rms)
       if discarding {
         quiet = voiced ? 0 : quiet + 1
-        if quiet >= 8 {
+        if quiet >= pauseFrames {
           quiet = 0
           discarding = false
         }
@@ -115,16 +145,18 @@ final class Microphone {
         loud = voiced ? loud + 1 : 0
         guard loud >= 2 else { continue }
         speech = preRoll
+        speechLevel = rms
+        pauseSum = 0
         preRoll = Data()
         onVoiceStart()
       } else {
         speech.append(block)
       }
       quiet = voiced ? 0 : quiet + 1
-      if quiet < 8, speech.count >= maxBytes, let onSegment {
+      if quiet < pauseFrames, speech.count >= maxBytes, let onSegment {
         onSegment(split())
-      } else if quiet >= 8 || speech.count >= maxBytes {
-        discarding = discardClippedTail && quiet < 8
+      } else if quiet >= pauseFrames || speech.count >= maxBytes {
+        discarding = discardClippedTail && quiet < pauseFrames
         onPhrase(speech)
         speech = Data()
         if !discarding { quiet = 0 }

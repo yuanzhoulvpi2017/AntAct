@@ -36,6 +36,10 @@ final class AXSession: NSObject, NSApplicationDelegate {
     panel.onConfirm = { [weak self] in self?.execute(automatic: false) }
     panel.onText = { [weak self] text in self?.submit(text) }
     panel.onMic = { [weak self] in self?.toggleMic() }
+    recorder.onReady = { [weak self] in
+      guard let self, self.listening else { return }
+      self.panel.status("观测中")
+    }
     recorder.onVoiceStart = { [weak self] in
       guard let self, self.listening else { return }
       self.recording = AXSpeech(self.seq + 1)
@@ -122,7 +126,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
     let start = generation
     listening = true
     controls()
-    panel.status("开始聆听")
+    panel.status("启动麦克风")
     Task {
       do { try await recorder.start(excluding: panel.windowID, withScreen: panel.withScreen) }
       catch { if start == generation { micError(error.localizedDescription) } }

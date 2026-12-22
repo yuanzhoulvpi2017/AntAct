@@ -6,6 +6,26 @@ import observer
 
 
 class ObserverTest(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_transcript_retries_once_only_with_speech(self):
+        packet = dict(id=7, audio=base64.b64encode(bytes(3200)))
+        for partial in (False, True):
+            for retry in ("打开浏览器", ""):
+                with (
+                    patch.object(observer, "transcribe", side_effect=[" ", retry]) as asr,
+                    patch.object(observer, "classify", return_value="NEW") as route,
+                ):
+                    result = await observer.observe(
+                        None, None, lambda *_: (None, {"speech_ms": 100}), dict(packet, partial=partial), None
+                    )
+                self.assertEqual(asr.await_count, 2)
+                self.assertTrue(asr.await_args.kwargs["retry"])
+                self.assertEqual(result["retry_reason"], "empty_transcript")
+                self.assertEqual(result["text"], retry)
+                self.assertEqual(route.await_count, int(bool(retry) and not partial))
+                if not retry:
+                    self.assertIn("error", result)
+                    self.assertEqual(result["intent"], "WAIT")
+
     async def test_spelled_audio_reference_retries_only_asr(self):
         packet = dict(id=12, audio=base64.b64encode(bytes(3200)))
         with patch.object(
@@ -25,7 +45,15 @@ class ObserverTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_marker_retry_failure_never_dispatches_or_leaks(self):
         for extra in [{}, {"partial": True}, {"prefix": "帮我"}]:
-            for bad in ["", "  ", "打开地图<|SOA|>", "EOA|>停下"]:
+            for bad in [
+                "",
+                "  ",
+                "打开地图<|SOA|>",
+                "EOA|>停下",
+                "<CHATTING>",
+                "<START>打开",
+                "<CHATTED>打开",
+            ]:
                 packet = dict(id=12, audio=base64.b64encode(bytes(3200)), image="unused", **extra)
                 with (
                     patch.object(observer, "transcribe", side_effect=["<|SOA|>sample_1<|EOA|>", bad]) as asr,

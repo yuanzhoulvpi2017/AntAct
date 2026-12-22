@@ -45,10 +45,13 @@ STOP_CHECK = (
 )
 
 
+ASR_MARKERS = ("<|", "|>", "<CHATTING>", "<CHATTED>", "<START>")
+
+
 def contains_marker(text):
     # MiniCPM can spell audio references with ordinary tokens, even with
     # skip_special_tokens enabled. Never extract a command from either side.
-    return "<|" in text or "|>" in text
+    return any(marker in text for marker in ASR_MARKERS)
 
 
 async def infer(engine, request_id, system, content, media, choices=None, *, plain_text=False):
@@ -70,7 +73,7 @@ async def infer(engine, request_id, system, content, media, choices=None, *, pla
         max_tokens=10 if choices else 120,
         output_kind=RequestOutputKind.DELTA,
         structured_outputs=StructuredOutputsParams(choice=list(choices)) if choices else None,
-        bad_words=["<think>", "</think>"] + (["<|", "|>"] if plain_text else []),
+        bad_words=["<think>", "</think>"] + (list(ASR_MARKERS) if plain_text else []),
     )
     parts = []
     finished = False
@@ -89,8 +92,12 @@ async def transcribe(engine, seq, audio, *, retry=False):
     return await infer(
         engine,
         f"speech-retry-{seq}" if retry else f"speech-{seq}",
-        "你负责中文听写。只输出录音原文，按顺序保留站点、关键词、数字和否定词。不要回答或执行，不补充内容。",
-        "(<audio>./</audio>)请转写这段语音。" if retry else "(<audio>./</audio>)\n请听写原话。",
+        "你是语音识别助手。"
+        if retry
+        else "你负责中文听写。只输出录音原文，按顺序保留站点、关键词、数字和否定词。不要回答或执行，不补充内容。",
+        "(<audio>./</audio>)\n请逐字转写音频中的中文语音，保留原话中的英文。若开头残缺只写实际听到的部分，禁止补全。"
+        if retry
+        else "(<audio>./</audio>)\n请听写原话。",
         {"audio": (audio, 16000)},
         plain_text=retry,
     )
@@ -137,8 +144,8 @@ async def observe(engine, vad, check_speech, packet, send):
                 return dict(text="", intent="WAIT", error="长句结尾未听清，请重说", **metrics)
             return dict(text="", intent="WAIT", skipped="no_speech", **metrics)
         text = await transcribe(engine, seq, audio)
-        if contains_marker(text):
-            metrics["retry_reason"] = "audio_marker"
+        if not text.strip() or contains_marker(text):
+            metrics["retry_reason"] = "audio_marker" if contains_marker(text) else "empty_transcript"
             text = await transcribe(engine, seq, audio, retry=True)
             if not text.strip() or contains_marker(text):
                 return dict(

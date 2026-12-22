@@ -4,7 +4,7 @@ import Foundation
 @main
 struct TestAXDialogue {
   @MainActor static func main() async throws {
-    for text in ["<|SOA|>sample_1<|EOA|>", "不要<|SOA|>打开", "EOA|>停下"] {
+    for text in ["<|SOA|>sample_1<|EOA|>", "不要<|SOA|>打开", "EOA|>停下", "<CHATTING>", "<CHATTED>打开", "<START>打开"] {
       precondition(AXSpeech.containsMarker(text))
       precondition(!AXSpeech(1).append(["partial": true, "intent": "WAIT", "text": text]))
     }

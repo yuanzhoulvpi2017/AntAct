@@ -4,7 +4,11 @@ import AVFoundation
 @main
 struct SyntheticSpeech {
   static func main() throws {
-    let microphone = Microphone()
+    let microphone = Microphone(maxSeconds: 10)
+    microphone.onSegment = { _ in
+      FileHandle.standardError.write(Data("Expected a single short phrase\n".utf8))
+      exit(1)
+    }
     for path in CommandLine.arguments.dropFirst() {
       let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
       let format = file.processingFormat
@@ -23,7 +27,7 @@ struct SyntheticSpeech {
         try feed()
       }
       try silence(100)
-      guard clips.count == 1, clips[0].count < 192000 else {
+      guard clips.count == 1, clips[0].count <= microphone.maxBytes else {
         FileHandle.standardError.write(Data("Expected one complete phrase in \(path)\n".utf8))
         exit(1)
       }

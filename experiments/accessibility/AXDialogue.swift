@@ -14,7 +14,7 @@ final class AXSpeech {
   // Treat the whole transcription as invalid. Stripping a marker could turn
   // an incomplete quotation or a negated action into a different command.
   static func containsMarker(_ text: String) -> Bool {
-    text.contains("<|") || text.contains("|>")
+    ["<|", "|>", "<CHATTING>", "<CHATTED>", "<START>"].contains(where: text.contains)
   }
 
   func append(_ event: [String: Any]) -> Bool {

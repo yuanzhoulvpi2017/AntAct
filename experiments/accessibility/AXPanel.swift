@@ -232,7 +232,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
   func status(_ title: String, _ detail: String = "") {
     leftState.stringValue = title
     leftState.textColor = aConnected ? teal : muted
-    resumeObservation = !detail.isEmpty || title == "开始聆听"
+    resumeObservation = !detail.isEmpty
     if timeline.record(title, detail) { drawTimeline() }
   }
 

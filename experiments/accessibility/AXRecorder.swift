@@ -8,6 +8,7 @@ import AppKit
 final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
   SCStreamOutput, SCStreamDelegate
 {
+  var onReady: () -> Void = {}
   var onVoiceStart: () -> Void = {}
   var onAudio: (Data, Data?, Bool) -> Void = { _, _, _ in }
   var onError: (String) -> Void = { _ in }
@@ -21,6 +22,7 @@ final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
   private var session: AVCaptureSession?
   private var output: AVCaptureAudioDataOutput?
   private var mic: Microphone?
+  private var awaitingSamples = false
   private var screen: SCStream?
   private var latestJPEG: Data?
   private lazy var context = CIContext(options: [.cacheIntermediates: false])
@@ -52,6 +54,7 @@ final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
       mic.onVoiceStart = { [weak self] in self?.onVoiceStart() }
       mic.onSegment = { [weak self] pcm in self?.onAudio(pcm, nil, false) }
       self.mic = mic
+      awaitingSamples = true
       self.output = output
       self.session = session
       // startRunning and stopRunning can block. Serialize them off the UI queue.
@@ -121,6 +124,10 @@ final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
                                  from connection: AVCaptureConnection) {
     MainActor.assumeIsolated {
       guard output === self.output, let mic else { return }
+      if awaitingSamples && sample.numSamples > 0 {
+        awaitingSamples = false
+        onReady()
+      }
       do {
         try mic.accept(sample) { pcm in
           guard output === self.output else { return }

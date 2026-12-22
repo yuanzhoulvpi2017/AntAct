@@ -2,6 +2,48 @@ import AVFoundation
 
 @main
 struct AudioTest {
+  static func testRoomTone() throws {
+    let mic = Microphone(maxSeconds: 10)
+    let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+    let frame = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600)!
+    frame.frameLength = 1600
+    var starts = 0, ends = [Int]()
+    mic.onVoiceStart = { starts += 1 }
+    mic.onSegment = { _ in preconditionFailure("Room noise prolonged a short command") }
+    func feed(_ frames: Int, _ level: Float) throws {
+      for _ in 0..<frames {
+        frame.floatChannelData![0].update(repeating: level, count: 1600)
+        try mic.convert(frame) { ends.append($0.count / 3200) }
+      }
+    }
+    // Speech can start immediately. The background level exceeds the old
+    // fixed threshold, including after the command has ended.
+    try feed(35, 0.04)
+    try feed(7, 0.004)
+    precondition(mic.speaking && ends.isEmpty)
+    try feed(1, 0.004)
+    precondition(!mic.speaking && ends == [43])
+    for _ in 0..<40 {
+      try feed(1, 0.0032)
+      try feed(1, 0.0046)
+    }
+    precondition(starts == 1 && !mic.speaking)
+    try feed(10, 0.05)
+    try feed(6, 0.0036)
+    try feed(11, 0.04)
+    try feed(40, 0.004)
+    precondition(starts == 2 && ends == [43, 38] && !mic.speaking)
+    // A quieter room should still allow quiet speech. A louder background
+    // after the next phrase must not immediately start a phantom phrase.
+    try feed(20, 0.0004)
+    try feed(12, 0.004)
+    try feed(10, 0.0004)
+    try feed(20, 0.06)
+    try feed(100, 0.005)
+    precondition(starts == 4 && ends.count == 4 && !mic.speaking)
+    print("PASS background above 0.003, pauses, soft speech, changing room tone")
+  }
+
   static func testSegments() throws {
     let mic = Microphone(maxSeconds: 10)
     let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
@@ -42,6 +84,7 @@ struct AudioTest {
   }
 
   static func main() throws {
+    try testRoomTone()
     try testSegments()
     for hz in [16000.0, 44100.0, 48000.0] {
       let mic = Microphone()
