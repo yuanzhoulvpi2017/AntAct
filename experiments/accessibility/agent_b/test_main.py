@@ -27,10 +27,10 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             ("revise_plan", {"steps": ["open_app"], "continue_from": 0}),
             ("open_app", {"name": "计算器"}),
             ("ax_snapshot", {}),
-            ("ax_press", {"buttons": ["n3_31"]}),
+            ("ax_press", {"buttons": ["n3_31"], "effect": "other"}),
             ("revise_plan", {"steps": ["ax_snapshot", "ax_press"], "continue_from": 0}),
             ("ax_snapshot", {}),
-            ("ax_press", {"buttons": ["n4_56"]}),
+            ("ax_press", {"buttons": ["n4_56"], "effect": "other"}),
             ("finish_plan", {"completed": True, "answer": "已打开"}),
         ]
         received = []
@@ -98,6 +98,15 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
                     "finish_plan",
                 },
             )
+            for tool in received[0]["tools"]:
+                fn = tool["function"]
+                if fn["name"] in {"ax_press", "ax_select", "ax_set_value", "ax_confirm"}:
+                    params = fn["parameters"]
+                    self.assertIn("effect", params["required"])
+                    self.assertEqual(
+                        set(params["properties"]["effect"]["enum"]),
+                        {"other", "file_change", "send_message", "send_email"},
+                    )
             self.assertEqual(received[0]["thinking"], {"type": "disabled"})
             payload = json.dumps(received[0]["messages"], ensure_ascii=False)
             self.assertIn("上轮的独立任务", payload)
@@ -140,7 +149,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         first.receipt(dict(id=1, call=1, receipt="result", ok=True, detail="opened"))
         await job
-        second_call = asyncio.create_task(first.ax_press(["8", "9"]))
+        second_call = asyncio.create_task(first.ax_press(["8", "9"], "other"))
         await asyncio.sleep(0)
         first.receipt(dict(id=1, call=2, receipt="step", detail="8"))
         second = board.start(request(2, "换成别的算式", "APPEND", 1))
@@ -199,10 +208,32 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(turn.meta["items"]), 1)
         self.assertEqual(turn.meta["items"][0]["state"], "completed")
 
+    async def test_effect_survives_tool_call_and_approval(self):
+        events = []
+        turn = main.Board(events.append).start(request(1))
+        for i, (effect, op) in enumerate(
+            [
+                ("send_message", turn.ax_press(["n1"], "send_message")),
+                ("file_change", turn.ax_set_value("n2", "文档", "file_change")),
+                ("send_email", turn.ax_confirm("n3", "send_email")),
+                ("other", turn.ax_select("n4", "other")),
+            ],
+            1,
+        ):
+            job = asyncio.create_task(op)
+            await asyncio.sleep(0)
+            self.assertEqual(events[-1]["args"]["effect"], effect)
+            if effect != "other":
+                turn.receipt(dict(id=1, call=i, receipt="proposed"))
+                self.assertEqual(turn.meta["state"], "proposed")
+                self.assertFalse(job.done())
+            turn.receipt(dict(id=1, call=i, receipt="result", ok=True, detail="模拟回执"))
+            await job
+
     async def test_wrong_call_confirm_failure_and_duplicate(self):
         events = []
         turn = main.Board(events.append).start(request(3))
-        job = asyncio.create_task(turn.ax_set_value("n1_2", "北京"))
+        job = asyncio.create_task(turn.ax_set_value("n1_2", "北京", "other"))
         await asyncio.sleep(0)
         turn.receipt(dict(id=3, call=2, receipt="result", ok=True))
         turn.receipt(dict(id=1, call=1, receipt="result", ok=True))
@@ -230,11 +261,11 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         board = main.Board(events.append)
         turn = board.start(request(1, "查询路线"))
         turn.revise_plan(["ax_set_value", "ax_confirm"], 0)
-        job = asyncio.create_task(turn.ax_set_value("n4_113", "黄山风景区"))
+        job = asyncio.create_task(turn.ax_set_value("n4_113", "黄山风景区", "other"))
         await asyncio.sleep(0)
         turn.receipt(dict(id=1, call=1, receipt="result", ok=True, detail="已填写"))
         await job
-        job = asyncio.create_task(turn.ax_confirm("n4_113"))
+        job = asyncio.create_task(turn.ax_confirm("n4_113", "other"))
         await asyncio.sleep(0)
         error = "没有有效的界面快照，旧控件编号已失效"
         turn.receipt(dict(id=1, call=2, receipt="result", ok=False, error=error, execution="not_started"))
@@ -263,7 +294,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
     async def test_partial_action_recovery_stops_on_takeover(self):
         board = main.Board(lambda event: None)
         turn = board.start(request(1))
-        job = asyncio.create_task(turn.ax_press(["8", "9"]))
+        job = asyncio.create_task(turn.ax_press(["8", "9"], "other"))
         await asyncio.sleep(0)
         turn.receipt(dict(id=1, call=1, receipt="step", detail="8"))
         turn.receipt(dict(id=1, call=1, receipt="result", ok=False, error="焦点变化", execution="unknown"))
@@ -302,9 +333,9 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
     async def test_no_arbitrary_site_or_script(self):
         board = main.Board(lambda event: None)
         turn = board.start(request(1))
-        await turn.ax_set_value("n1", "line\nbreak")
-        await turn.ax_press(["x|y"])
-        await turn.ax_press(["a"] * 13)
+        await turn.ax_set_value("n1", "line\nbreak", "other")
+        await turn.ax_press(["x|y"], "other")
+        await turn.ax_press(["a"] * 13, "other")
         self.assertEqual(turn.serial, 0)
         for i in range(2, 20):
             board.start(request(i))

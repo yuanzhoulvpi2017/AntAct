@@ -55,31 +55,6 @@ struct InstalledApp {
     return Array(Set(matches.map(\.title)).sorted().prefix(5))
   }
 
-  // A candidate can be selected by its full name even when the user spoke a short name.
-  // Do not authorize a substring of a different product name, e.g. Code in Xcode.
-  func mentioned(in text: String, among apps: [InstalledApp]) -> Bool {
-    let source = text.precomposedStringWithCompatibilityMapping.lowercased()
-    func partOfWord(_ char: Character?) -> Bool {
-      guard let char else { return false }
-      return char.isASCII && (char.isLetter || char.isNumber)
-    }
-    for key in names.union(abbreviations) {
-      let matches = Self.matches(key, in: apps)
-      guard matches.count == 1, matches[0].url == url else { continue }
-      candidate: for start in source.indices where source[start] == key.first {
-        if partOfWord(source[..<start].last) { continue }
-        var suffix = source[start...]
-        for char in key {
-          suffix = suffix.drop(while: { $0.isWhitespace || $0 == "-" || $0 == "_" })
-          guard suffix.first == char else { continue candidate }
-          suffix.removeFirst()
-        }
-        if !partOfWord(suffix.first) { return true }
-      }
-    }
-    return false
-  }
-
   static let roots = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
 
   static func allowed(_ url: URL) -> Bool {
@@ -131,7 +106,6 @@ struct InstalledApp {
 final class AXCatalog {
   var shouldStop: () -> Bool = { false }
   var onPressed: (String) -> Void = { _ in }
-  var userText = "" { didSet { if userText != oldValue { proposed = nil; revision += 1 } } }
   private struct Failure: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
@@ -141,11 +115,12 @@ final class AXCatalog {
     let app: NSRunningApplication
     let root: AXUIElement
     let window: AXUIElement
+    let file: String?
   }
   struct Control: Equatable {
     let role: String, subrole: String, label: String
     let actions: [String]
-    let sensitive: Bool
+    let hints: [String]
   }
   private struct Element {
     let node: AXUIElement
@@ -166,7 +141,7 @@ final class AXCatalog {
   private var elements: [String: Element] = [:]
   private var revision = 0
   private var proposed: Plan?
-  private var automatic = false
+  private var effect = Effect.other
   private static var serial = 0
 
   // Avoid ambiguous names, action delimiters, filenames, URLs and control characters.
@@ -255,27 +230,25 @@ final class AXCatalog {
     return (value as! AXUIElement)
   }
 
+  // Keep the file identity local so a tab switch cannot reuse a document approval.
+  private func document(_ window: AXUIElement) -> String? {
+    guard let value = attr(window, "AXDocument") as? String,
+      value.hasPrefix("file:") || value.hasPrefix("/") else { return nil }
+    return value
+  }
+
   private func front(_ app: NSRunningApplication) -> Window? {
     let root = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 0.15)
     guard let window = focused(root) else { return nil }
-    return Window(app: app, root: root, window: window)
+    return Window(app: app, root: root, window: window, file: document(window))
   }
 
   private func check(_ window: Window) throws {
     guard !shouldStop(), !window.app.isTerminated,
       NSWorkspace.shared.frontmostApplication?.processIdentifier == window.app.processIdentifier,
-      focused(window.root) == window.window else { throw Failure("窗口或焦点已变化，已停止") }
-  }
-
-  // This is the confirmation policy for a concrete AX control, not intent routing.
-  private static func sensitive(_ name: String) -> Bool {
-    let label = name.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
-    let effects = ["发送", "提交", "付款", "支付", "删除", "抹掉", "转账", "授权", "共享", "发布", "登录",
-                   "购买", "密码", "密钥", "验证码", "订阅", "许可", "废纸篓", "确认", "继续", "安装",
-                   "send", "delete", "pay", "buy", "submit", "transfer", "allow", "password", "secret",
-                   "approve", "grant", "purchase", "remove", "install", "confirm", "checkout", "subscribe", "continue"]
-    return effects.contains(where: label.contains)
+      focused(window.root) == window.window, document(window.window) == window.file
+    else { throw Failure("窗口、文档或焦点已变化，已停止") }
   }
 
   static func protectedField(_ subrole: String, label: String) -> Bool {
@@ -284,51 +257,75 @@ final class AXCatalog {
       .contains(where: key.contains)
   }
 
-  // Only the system's native search-field role permits automatic text replacement.
-  // Other editors and explicit confirmation actions require local approval.
-  static func lowRisk(_ plan: Plan, text: String, app: String = "",
-                      controls: [String: Control] = [:]) -> Bool {
-    if case .open(let name) = plan {
-      return !sensitive(name) && text.localizedCaseInsensitiveContains(name)
-    }
-    guard !app.isEmpty, !sensitive(app) else { return false }
-    func ordinary(_ id: String, _ action: String) -> Bool {
-      guard let item = controls[id], !item.label.isEmpty, !item.sensitive,
-        !sensitive(item.label), item.actions.contains(action) else { return false }
-      return true
-    }
-    switch plan {
-    case .setValue(let id, let value):
-      return ordinary(id, "set_value") && controls[id]?.subrole == "AXSearchField"
-        && !sensitive(value) && value.count <= 80
-    case .select(let id):
-      return ordinary(id, "select")
-    case .press(let ids):
-      guard !ids.isEmpty else { return false }
-      return ids.allSatisfy { id in
-        guard ordinary(id, "press"), let item = controls[id] else { return false }
-        return ["AXButton", "AXRadioButton", "AXRow", "AXDisclosureTriangle"].contains(item.role)
-          && !["AXCloseButton", "AXMinimizeButton"].contains(item.subrole)
+  enum Effect: String {
+    case other
+    case fileChange = "file_change"
+    case sendMessage = "send_message"
+    case sendEmail = "send_email"
+
+    var reason: String {
+      switch self {
+      case .other: return ""
+      case .fileChange: return "修改或删除文件"
+      case .sendMessage: return "发送社交消息"
+      case .sendEmail: return "发送邮件"
       }
-    case .confirm, .open: return false
     }
   }
 
-  func canAutoPerform(_ plan: Plan) -> Bool {
-    automatic = false
-    guard proposed == plan, !shouldStop() else { return false }
-    if case .open = plan {
-      guard let app = chosenApp, !Self.sensitive(app.title), !Self.sensitive(app.bundle) else { return false }
-      automatic = app.title == "浏览器" ? Self.lowRisk(plan, text: userText)
-        : app.mentioned(in: userText, among: apps)
-    } else {
-      guard let target, (try? check(target)) != nil,
-        attr(target.window, kAXModalAttribute) as? Bool != true,
-        !Self.sensitive(attr(target.window, kAXTitleAttribute) as? String ?? "") else { return false }
-      automatic = Self.lowRisk(plan, text: userText, app: target.app.localizedName ?? "",
-                               controls: elements.mapValues { $0.info })
+  static func decodeEffect(_ plan: Plan, _ args: [String: Any]) throws -> Effect {
+    if case .open = plan { return .other }
+    guard let raw = args["effect"] as? String, let effect = Effect(rawValue: raw) else {
+      throw Failure("缺少有效的操作类型 effect")
     }
-    return automatic
+    return effect
+  }
+
+  // B interprets the step in context. Independently check explicit AX actions
+  // locally, without inspecting the user's words, search query or draft text.
+  static func confirmation(_ plan: Plan, declared: Effect, controls: [String: Control],
+                           document: Bool, finder: Bool) -> Effect {
+    if declared != .other { return declared }
+    let targets: [String]
+    switch plan {
+    case .open, .select: return .other
+    case .press(let ids): targets = ids
+    case .setValue(let id, _), .confirm(let id): targets = [id]
+    }
+    for id in targets {
+      guard let item = controls[id], item.subrole != "AXSearchField" else { continue }
+      if case .setValue = plan {
+        if (document && item.role == "AXTextArea") || (finder && item.role == "AXTextField") {
+          return .fileChange
+        }
+        continue
+      }
+      // A result row or link can have the same title as a command.
+      if ["AXRow", "AXLink", "AXStaticText"].contains(item.role) { continue }
+      let names = Set(([item.label] + item.hints).map {
+        $0.precomposedStringWithCompatibilityMapping.lowercased()
+          .trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".")))
+      })
+      if !names.isDisjoint(with: ["发送邮件", "发送电子邮件", "send email", "send mail"]) { return .sendEmail }
+      if !names.isDisjoint(with: ["发送", "发送消息", "发送信息", "发送评论", "发布评论", "发送私信",
+                                   "send", "send message", "post comment", "sendbutton"]) { return .sendMessage }
+      if case .confirm = plan, !names.isDisjoint(with: ["消息", "信息", "message", "imessage", "输入消息"]) {
+        return .sendMessage
+      }
+      if !names.isDisjoint(with: ["移到废纸篓", "移至废纸篓", "清倒废纸篓", "删除文件", "替换文件", "保存文件",
+                                   "move to trash", "empty trash", "delete file", "replace file", "save file"]) {
+        return .fileChange
+      }
+      if (document || finder) && !names.isDisjoint(with: ["保存", "删除", "替换", "重命名", "移走", "还原",
+                                                          "save", "delete", "replace", "rename", "move", "revert"]) {
+        return .fileChange
+      }
+    }
+    return .other
+  }
+
+  func canAutoPerform(_ plan: Plan) -> Bool {
+    proposed == plan && effect == .other && !shouldStop()
   }
 
   private func writable(_ node: AXUIElement, _ attribute: String) -> Bool {
@@ -356,9 +353,11 @@ final class AXCatalog {
       if writable(node, "AXSelected") { actions.append("select") }
     }
     guard !actions.isEmpty || !label.isEmpty else { return nil }
-    let help = actions.isEmpty ? "" : (attr(node, "AXHelp") as? String ?? "")
+    let hints = actions.isEmpty ? [] : (labels + ["AXHelp", "AXIdentifier"].compactMap {
+      attr(node, $0) as? String
+    }).filter { !$0.isEmpty && $0.utf8.count <= 120 }
     return Control(role: role, subrole: subrole, label: label, actions: actions,
-                   sensitive: labels.contains(where: Self.sensitive) || Self.sensitive(help))
+                   hints: hints)
   }
 
   // Read a bounded window tree. Never export editor values, secure controls or AX handles.
@@ -462,9 +461,8 @@ final class AXCatalog {
     return element
   }
 
-  func describe(_ plan: Plan) throws -> String {
+  func describe(_ plan: Plan, effect declared: Effect = .other) throws -> String {
     proposed = nil
-    automatic = false
     let message: String
     func label(_ id: String, _ action: String) throws -> String {
       let info = try resolve(id, action).info
@@ -487,18 +485,17 @@ final class AXCatalog {
     case .confirm(let id):
       message = try "确认「" + label(id, "confirm") + "」的输入"
     }
+    effect = Self.confirmation(plan, declared: declared, controls: elements.mapValues { $0.info },
+                               document: target?.file != nil, finder: target?.app.bundleIdentifier == "com.apple.finder")
     proposed = plan
     if case .open = plan { return message }
-    return (target?.app.localizedName ?? "当前应用") + " · " + message
+    let prefix = effect == .other ? "" : effect.reason + " · "
+    return prefix + (target?.app.localizedName ?? "当前应用") + " · " + message
   }
 
-  func perform(_ plan: Plan) async throws -> String {
-    guard !shouldStop(), proposed == plan else { throw Failure("请重新确认当前指令") }
-    let auto = automatic
-    if auto && !canAutoPerform(plan) {
-      proposed = nil
-      throw Failure("自动执行条件发生变化，请重新确认")
-    }
+  func perform(_ plan: Plan, approved: Bool = false) async throws -> String {
+    guard !shouldStop(), proposed == plan else { throw Failure("当前操作已失效") }
+    guard approved || effect == .other else { throw Failure("本次操作需要确认") }
     proposed = nil
     let token = revision
     try Task.checkCancellation()
@@ -533,12 +530,8 @@ final class AXCatalog {
       var labels = [String]()
       for id in ids {
         try Task.checkCancellation()
-        guard token == revision, let target else { throw Failure("已停止") }
+        guard token == revision, target != nil else { throw Failure("已停止") }
         let item = try resolve(id, "press")
-        if auto && (attr(target.window, kAXModalAttribute) as? Bool == true
-          || Self.sensitive(attr(target.window, kAXTitleAttribute) as? String ?? "")) {
-          throw Failure("当前界面需要确认，已停止")
-        }
         guard AXUIElementPerformAction(item.node, kAXPressAction as CFString) == .success
         else { throw Failure("无法按下目标按钮") }
         labels.append(item.info.label)

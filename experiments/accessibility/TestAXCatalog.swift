@@ -26,17 +26,14 @@ struct TestAXCatalog {
     let apps = [editor, xcode, calendar]
     for phrase in ["Visual Studio Code", "VS code", "vscode", "v s code", "VS-Code", "ＶＳ Ｃｏｄｅ"] {
       precondition(InstalledApp.matches(phrase, in: apps).map(\.url) == [editor.url])
-      precondition(editor.mentioned(in: "打开" + phrase + "。", among: apps))
     }
     precondition(InstalledApp.matches("Calendar", in: apps).first?.title == "日历")
     precondition(InstalledApp.matches("日历", in: apps).first?.url == calendar.url)
-    precondition(!editor.mentioned(in: "打开Xcode", among: apps))
     precondition(InstalledApp.matches("studio", in: apps).isEmpty)
     precondition(InstalledApp.suggestions("studio", in: apps) == ["Visual Studio Code"])
     let duplicate = InstalledApp(url: URL(fileURLWithPath: "/Applications/Virtual Studio Code.app"),
                                  bundle: "dev.example.editor", title: "Virtual Studio Code")
     precondition(InstalledApp.matches("vscode", in: apps + [duplicate]).count == 2)
-    precondition(!editor.mentioned(in: "打开vscode", among: apps + [duplicate]))
     for path in ["/tmp/Demo.app", "/Applications/Demo.app/Contents/Helper.app", "/Applications/.hidden/App.app"] {
       precondition(!InstalledApp.allowed(URL(fileURLWithPath: path)))
     }
@@ -59,29 +56,50 @@ struct TestAXCatalog {
     precondition((try? empty.describe(.select("n1"))) == nil)
     precondition(AXCatalog.protectedField("AXSecureTextField", label: ""))
     precondition(AXCatalog.protectedField("", label: "验证码"))
-    precondition(AXCatalog.lowRisk(.open("日历"), text:"打开日历"))
-    precondition(!AXCatalog.lowRisk(.open("浏览器"), text:"看看天气"))
-    func auto(_ plan: AXCatalog.Plan, _ label: String, _ role: String = "AXButton", _ sub: String = "") -> Bool {
-      let control = AXCatalog.Control(role:role, subrole:sub, label:label,
-        actions:["press","set_value","select","confirm"], sensitive:false)
-      return AXCatalog.lowRisk(plan, text:"看看北京的天气", app:"示例", controls:["n1":control])
+    func effect(_ plan: AXCatalog.Plan, _ label: String, _ declared: AXCatalog.Effect = .other,
+                role: String = "AXButton", subrole: String = "", hints: [String] = [],
+                file: Bool = false, finder: Bool = false) -> AXCatalog.Effect {
+      let control = AXCatalog.Control(role: role, subrole: subrole, label: label,
+        actions: ["press", "set_value", "select", "confirm"], hints: hints)
+      return AXCatalog.confirmation(plan, declared: declared, controls: ["n1": control],
+                                    document: file, finder: finder)
     }
-    precondition(auto(.setValue("n1","北京"), "城市或机场", "AXTextField", "AXSearchField"))
-    precondition(!auto(.setValue("n1","北京"), "编辑器", "AXTextField"))
-    precondition(!auto(.confirm("n1"), "城市或机场", "AXTextField","AXSearchField"))
+    let press = AXCatalog.Plan.press(["n1"])
+    precondition((try? AXCatalog.decodeEffect(press, [:])) == nil)
+    precondition((try? AXCatalog.decodeEffect(press, ["effect": "unknown"])) == nil)
+    precondition((try? AXCatalog.decodeEffect(.open("浏览器"), [:])) == .other)
+    for category in [AXCatalog.Effect.fileChange, .sendMessage, .sendEmail, .other] {
+      precondition((try? AXCatalog.decodeEffect(press, ["effect": category.rawValue])) == category)
+      for action in [press, .setValue("n1", "内容"), .confirm("n1"), .select("n1")] {
+        precondition(effect(action, "继续", category) == category)
+      }
+    }
+    for name in ["付款", "安装", "授权", "确认", "登录", "购买", "删除搜索记录", "发送反馈", "Pay", "Install", ""] {
+      precondition(effect(press, name) == .other)
+    }
+    precondition(effect(.open("浏览器"), "") == .other)
+    precondition(effect(.setValue("n1", "删除文件，发送邮件"), "搜索", subrole: "AXSearchField", file: true) == .other)
+    precondition(effect(.confirm("n1"), "城市或机场", subrole: "AXSearchField") == .other)
+    precondition(effect(.setValue("n1", "草稿"), "消息", role: "AXTextArea") == .other)
+    precondition(effect(.select("n1"), "发送邮件", role: "AXRow") == .other)
+    precondition(effect(press, "删除文件", role: "AXRow") == .other)
+    precondition(effect(press, "发送", .sendMessage, role: "AXLink") == .sendMessage)
+    precondition(effect(.setValue("n1", "新内容"), "正文", role: "AXTextArea", file: true) == .fileChange)
+    precondition(effect(.setValue("n1", "新名称"), "名称", role: "AXTextField", finder: true) == .fileChange)
+    precondition(effect(.confirm("n1"), "消息", role: "AXTextField") == .sendMessage)
+    precondition(effect(press, "删除", finder: true) == .fileChange)
+    precondition(effect(press, "保存", file: true) == .fileChange)
+    precondition(effect(press, "移到废纸篓") == .fileChange)
+    precondition(effect(press, "", hints: ["Send email"]) == .sendEmail)
+    precondition(effect(.press(["n2", "n1"]), "发送") == .sendMessage)
+    precondition(effect(press, "Send") == .sendMessage)
+    precondition(!empty.canAutoPerform(press))
     do {
       _ = try AXCatalog().describe(.confirm("n4_113"))
       preconditionFailure("A missing snapshot must never authorize a control")
     } catch {
       precondition(error.localizedDescription.contains("快照"))
     }
-    precondition(auto(.select("n1"), "北京市", "AXRow"))
-    precondition(auto(.press(["n1"]), "北京市"))
-    precondition(!auto(.press(["n2"]), "北京市"))
-    for label in ["发送", "付款", "删除", "移到废纸篓", "授权", "支付", "确认", "Send", "Pay", "DELETE", "Install"] {
-      precondition(!auto(.press(["n1"]), label))
-      precondition(!auto(.select("n1"), label, "AXRow"))
-    }
-    print("PASS AX protocol, real control permissions, no direct web tool")
+    print("PASS AX protocol, file changes, outgoing messages, ordinary controls")
   }
 }

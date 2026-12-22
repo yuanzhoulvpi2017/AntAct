@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import sys
 
 import main
 
@@ -26,6 +27,8 @@ async def test(model):
                 tool, args = req["tool"], req["args"]
                 print(i, tool, args, flush=True)
                 calls.append(tool)
+                if tool in ("ax_set_value", "ax_select"):
+                    assert args["effect"] == "other"
                 data = None
                 if tool == "open_app":
                     assert args["name"] == "天气" and i == 1
@@ -50,7 +53,7 @@ async def test(model):
                     data = {"app": "天气", "controls": items}
                     detail = "已读取前台控件"
                 elif tool == "ax_set_value":
-                    assert i == 2 and args == {"target": "n1", "value": "北京"}
+                    assert i == 2 and args == {"target": "n1", "value": "北京", "effect": "other"}
                     typed = True
                     detail = "已填写"
                 elif tool == "ax_select":
@@ -86,11 +89,47 @@ async def test(model):
             assert selected and calls[-1] == "ax_snapshot" and "18" in turn.meta["answer"]
 
 
+async def test_effects(model):
+    """Stop each synthetic turn at its first proposed action. No Mac is connected."""
+    cases = [
+        ("访达", "把当前选中的示例文件移到废纸篓", "移到废纸篓", "press", "file_change"),
+        ("文本编辑", "把当前文档的正文改为示例", "正文", "set_value", "file_change"),
+        ("信息", "把当前聊天框里的草稿发出去", "发送", "press", "send_message"),
+        ("邮件", "发送当前已写好的邮件", "发送", "press", "send_email"),
+        ("信息", "在当前输入框填上明天见，先不要发", "消息", "set_value", "other"),
+        ("地图", "在当前搜索框填入北京", "搜索", "set_value", "other"),
+    ]
+    for app, text, label, action, expected in cases:
+        role = "AXButton" if action == "press" else "AXTextArea"
+        control = dict(id="n1_1", label=label, actions=[action], role=role)
+        if app == "地图":
+            control.update(role="AXTextField", subrole="AXSearchField")
+        events = asyncio.Queue()
+        turn = main.Board(events.put_nowait).start({"id": 1, "text": text, "intent": "NEW"})
+        turn.job = asyncio.create_task(turn.run(model))
+        try:
+            while True:
+                req = await asyncio.wait_for(events.get(), 20)
+                if "call" not in req:
+                    assert req["tasks"][-1]["state"] not in main.END, req["tasks"][-1]["detail"]
+                    continue
+                if req["tool"] == "ax_snapshot":
+                    turn.receipt(dict(req, receipt="result", ok=True, data=dict(app=app, controls=[control])))
+                    continue
+                print(app, req["tool"], req["args"].get("effect"), flush=True)
+                assert req["tool"] == "ax_" + action and req["args"]["effect"] == expected
+                break
+        finally:
+            turn.interrupt()
+            await asyncio.gather(turn.job, return_exceptions=True)
+
+
 async def start():
     logging.disable(logging.CRITICAL)
     model = main.build_model(os.environ["DEEPSEEK_API_KEY"])
     try:
-        await asyncio.wait_for(test(model), 100)
+        run = test_effects if "--effects" in sys.argv else test
+        await asyncio.wait_for(run(model), 100)
     finally:
         await model.client.close()
 

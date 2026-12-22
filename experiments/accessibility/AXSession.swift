@@ -278,7 +278,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
 
   private func fromB(_ event: [String: Any]) {
     if event["ready"] as? Bool == true {
-      bReady = event["protocol"] as? Int == 3
+      bReady = event["protocol"] as? Int == 4
       if !bReady { panel.status("连接失败", "请同步执行服务和 Mac 客户端") }
       controls()
       return
@@ -341,7 +341,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
       let plan = try AXCatalog.decode(tool, args)
       let catalog = snapshot ?? AXCatalog()
       snapshot = nil
-      var needsApproval = false
+      let effect = try AXCatalog.decodeEffect(plan, args)
       if case .open(let name) = plan {
         _ = try catalog.capture(inventory: inventory)
         if let options = catalog.alternatives(for: name), !resolvingAlternative {
@@ -349,10 +349,8 @@ final class AXSession: NSObject, NSApplicationDelegate {
           try receipt("options", ["candidates": options])
           return
         }
-        needsApproval = resolvingAlternative
         resolvingAlternative = false
       }
-      catalog.userText = dialogue.goal
       catalog.shouldStop = { [weak self] in
         self?.active != true || self?.revision != id || self?.lastCall != call
       }
@@ -363,9 +361,9 @@ final class AXSession: NSObject, NSApplicationDelegate {
           try self.records?.log("pressed", ["id": id, "call": call, "button": button])
         } catch { self.cancel(manual: true) }
       }
-      let description = try catalog.describe(plan)
+      let description = try catalog.describe(plan, effect: effect)
       proposal = (id, call, catalog, plan, description)
-      if !needsApproval && catalog.canAutoPerform(plan) { execute(automatic: true) }
+      if catalog.canAutoPerform(plan) { execute(automatic: true) }
       else {
         plannerDeadline?.cancel()
         try receipt("proposed", ["detail": description])
@@ -405,7 +403,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
         try records?.log("dispatch", ["id": id, "call": call, "automatic": automatic])
         try receipt("running", ["detail": description])
         started = true
-        let detail = try await catalog.perform(plan)
+        let detail = try await catalog.perform(plan, approved: !automatic)
         guard active, id == revision, call == lastCall else { return }
         observedPID = catalog.processID
         try receipt("result", ["ok": true, "detail": detail])

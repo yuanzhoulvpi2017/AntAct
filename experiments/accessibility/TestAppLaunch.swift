@@ -10,7 +10,6 @@ struct TestAppLaunch {
     let phrase = "打开VS code."
     let catalog = AXCatalog()
     _ = try catalog.capture(inventory: apps)
-    catalog.userText = phrase
     for name in ["VS code", "vscode", "Visual Studio Code"] {
       let found = InstalledApp.matches(name, in: apps)
       guard found.count == 1, found[0].bundle == expected else {
@@ -26,7 +25,7 @@ struct TestAppLaunch {
     var ready = false, opened = false
     var calls = [[String: Any]](), final: String?
     try pipe.start { event in
-      if event["protocol"] as? Int == 3 { ready = true }
+      if event["protocol"] as? Int == 4 { ready = true }
       if event["tool"] != nil { calls.append(event) }
       if let rows = event["tasks"] as? [[String:Any]], let state = rows.last?["state"] as? String,
          ["failed", "wait", "interrupted", "completed"].contains(state) { final = state }

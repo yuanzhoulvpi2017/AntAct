@@ -10,7 +10,7 @@ struct TestHandoff {
     let pipe = AXTransport(.planner)
     var ready = false, calls: [[String: Any]] = [], tasks: [[String: Any]] = []
     try pipe.start { event in
-      if event["ready"] as? Bool == true { ready = event["protocol"] as? Int == 3 }
+      if event["ready"] as? Bool == true { ready = event["protocol"] as? Int == 4 }
       if let list = event["tasks"] as? [[String: Any]] { tasks = list }
       if event["tool"] != nil { calls.append(event) }
       if let error = event["error"] { print(error); exit(1) }
@@ -78,7 +78,6 @@ struct TestHandoff {
     let open = try AXCatalog.decode("open_app", try await call(3, 1, "open_app"))
     precondition(open == .open("计算器"))
     let app = AXCatalog()
-    app.userText = text
     if live {
       _ = try app.capture()
       _ = try app.describe(open)
@@ -127,7 +126,7 @@ struct TestHandoff {
         guard keys.starts(with: done + batch) else {print("Unexpected sequence",batch);exit(1)}
         if live {
           let press = AXCatalog.Plan.press(batch)
-          _ = try app.describe(press)
+          _ = try app.describe(press, effect: AXCatalog.decodeEffect(plan, args))
           precondition(app.canAutoPerform(press))
           try reply(3, serial, try await app.perform(press))
         } else { try reply(3, serial, "已按下" + batch.joined(separator:" ")) }

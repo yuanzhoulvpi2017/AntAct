@@ -22,6 +22,7 @@ fi
 [[ -n "${DEEPSEEK_API_KEY:-}" ]] || invalid_key
 export DEEPSEEK_API_KEY
 if [[ ${1:-} == --smoke ]]; then
-  exec .venv/bin/python -u smoke.py
+  shift
+  exec .venv/bin/python -u smoke.py "$@"
 fi
 exec .venv/bin/python -u main.py
