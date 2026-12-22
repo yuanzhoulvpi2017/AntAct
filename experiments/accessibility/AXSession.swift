@@ -15,7 +15,8 @@ final class AXSession: NSObject, NSApplicationDelegate {
   private var revision: Int { dialogue.revision }
   private var active = false, lastCall = 0
   private var snapshot: AXCatalog?
-  private var proposal: (Int, Int, AXCatalog, AXCatalog.Plan)?
+  private var observedPID: pid_t?
+  private var proposal: (Int, Int, AXCatalog, AXCatalog.Plan, String)?
   private var tasks: [[String: Any]] = []
   private var records: Diagnostics?
   private var observerDeadline: Task<Void, Never>?, plannerDeadline: Task<Void, Never>?
@@ -63,6 +64,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
     if active { try? b.send(["cancel": revision]) }
     proposal = nil
     snapshot = nil
+    observedPID = nil
     pendingScene = nil
     active = false
     lastCall = 0
@@ -225,7 +227,8 @@ final class AXSession: NSObject, NSApplicationDelegate {
 
   private func fromB(_ event: [String: Any]) {
     if event["ready"] as? Bool == true {
-      bReady = event["protocol"] as? Int == 2
+      bReady = event["protocol"] as? Int == 3
+      if !bReady { panel.status("请同步 B 和 Mac 客户端") }
       controls()
       return
     }
@@ -265,7 +268,8 @@ final class AXSession: NSObject, NSApplicationDelegate {
     do {
       if tool == "ax_snapshot" {
         let catalog = AXCatalog()
-        let data = try catalog.capture(includeApps: false)
+        let data = try catalog.capture(includeApps: false, expectedPID: observedPID)
+        observedPID = catalog.processID
         snapshot = catalog
         try receipt("result", ["ok": true, "data": data])
         return
@@ -286,11 +290,11 @@ final class AXSession: NSObject, NSApplicationDelegate {
         } catch { self.cancel(manual: true) }
       }
       let description = try catalog.describe(plan)
-      proposal = (id, call, catalog, plan)
+      proposal = (id, call, catalog, plan, description)
       if catalog.canAutoPerform(plan) { execute(automatic: true) }
       else {
         plannerDeadline?.cancel()
-        try receipt("proposed")
+        try receipt("proposed", ["detail": description])
         panel.approval(description)
       }
     } catch { failure(error) }
@@ -314,7 +318,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
   }
 
   private func execute(automatic: Bool) {
-    guard let (id, call, catalog, plan) = proposal, active, id == revision, call == lastCall else { return }
+    guard let (id, call, catalog, plan, description) = proposal, active, id == revision, call == lastCall else { return }
     proposal = nil
     panel.approval(nil)
     watchdog()
@@ -322,9 +326,10 @@ final class AXSession: NSObject, NSApplicationDelegate {
       guard active, id == revision, call == lastCall else { return }
       do {
         try records?.log("dispatch", ["id": id, "call": call, "automatic": automatic])
-        try receipt("running")
+        try receipt("running", ["detail": description])
         let detail = try await catalog.perform(plan)
         guard active, id == revision, call == lastCall else { return }
+        observedPID = catalog.processID
         try receipt("result", ["ok": true, "detail": detail])
         try? records?.log("executed", ["id": id, "call": call, "receipt": detail])
       } catch { if active && id == revision && call == lastCall { failure(error) } }

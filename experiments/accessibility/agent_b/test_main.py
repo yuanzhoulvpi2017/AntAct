@@ -22,8 +22,9 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         turn = board.start(request(1))
         calls = [
             ("read_plan", {}),
-            ("revise_plan", {"steps": ["open_app"]}),
+            ("revise_plan", {"steps": ["open_app"], "continue_from": 0}),
             ("open_app", {"name": "计算器"}),
+            ("finish_plan", {"completed": True, "answer": "已打开"}),
         ]
         received = []
 
@@ -78,7 +79,17 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.02)
             self.assertEqual(
                 {t["function"]["name"] for t in received[0]["tools"]},
-                {"read_plan", "revise_plan", "ax_snapshot", "open_app", "ax_press", "web_search"},
+                {
+                    "read_plan",
+                    "revise_plan",
+                    "ax_snapshot",
+                    "open_app",
+                    "ax_press",
+                    "ax_set_value",
+                    "ax_select",
+                    "ax_confirm",
+                    "finish_plan",
+                },
             )
             self.assertEqual(received[0]["thinking"], {"type": "disabled"})
             self.assertEqual(events[-1].get("tool"), "open_app", events[-1])
@@ -93,7 +104,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
     async def test_handoff_uses_same_context_and_ignores_old_receipt(self):
         board = main.Board(lambda event: None)
         first = board.start(request(1))
-        first.revise_plan(["open_app", "ax_press"])
+        first.revise_plan(["open_app", "ax_press"], 0)
         job = asyncio.create_task(first.open_app("计算器"))
         await asyncio.sleep(0)
         first.receipt(dict(id=1, call=1, receipt="result", ok=True, detail="opened"))
@@ -113,7 +124,14 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.meta["state"], "interrupted")
         self.assertEqual(second.meta["state"], "planning")
         third = board.start(request(3, "打开时钟"))
-        self.assertEqual(len(third.read_plan()), 1)
+        self.assertEqual([r["id"] for r in third.read_plan()], [1, 2, 3])
+        self.assertEqual(third.meta["plan_id"], 3)
+        third.revise_plan(["ax_snapshot"], continue_from=1)
+        self.assertEqual(third.meta["plan_id"], 1)
+        self.assertEqual(third.meta["supersedes"], 1)
+        third.revise_plan(["ax_snapshot"], continue_from=4)
+        self.assertEqual(third.meta["supersedes"], 1)
+        self.assertEqual(first.meta["state"], "interrupted")
 
     async def test_same_tick_receipt_before_takeover(self):
         board = main.Board(lambda event: None)
@@ -129,7 +147,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
     async def test_wrong_call_confirm_failure_and_duplicate(self):
         events = []
         turn = main.Board(events.append).start(request(3))
-        job = asyncio.create_task(turn.web_search("取消订单的流程"))
+        job = asyncio.create_task(turn.ax_set_value("n1_2", "北京"))
         await asyncio.sleep(0)
         turn.receipt(dict(id=3, call=2, receipt="result", ok=True))
         turn.receipt(dict(id=1, call=1, receipt="result", ok=True))
@@ -138,7 +156,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(turn.meta["state"], "proposed")
         turn.receipt(dict(id=3, call=1, receipt="result", ok=True, detail="已提交"))
         await job
-        await turn.web_search("取消订单的流程")
+        turn.receipt(dict(id=3, call=1, receipt="result", ok=False))
         self.assertEqual(turn.serial, 1)
         job = asyncio.create_task(turn.ax_snapshot())
         await asyncio.sleep(0)
@@ -172,13 +190,38 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
     async def test_no_arbitrary_site_or_script(self):
         board = main.Board(lambda event: None)
         turn = board.start(request(1))
-        await turn.web_search("test", "https://example.org")
+        await turn.ax_set_value("n1", "line\nbreak")
         await turn.ax_press(["x|y"])
         await turn.ax_press(["a"] * 13)
         self.assertEqual(turn.serial, 0)
         for i in range(2, 20):
             board.start(request(i))
         self.assertEqual(len(board.rows()), 12)
+        page = board.owner.read_plan()
+        older = board.owner.read_plan(before=page[0]["id"])
+        self.assertEqual([r["id"] for r in older + page], list(range(1, 20)))
+
+    async def test_read_only_result_and_shared_state(self):
+        board = main.Board(lambda event: None)
+        first = board.start(request(1, "打开应用"))
+        first.finish_plan(True, "未经回执")
+        self.assertEqual(first.meta["state"], "planning")
+        job = asyncio.create_task(first.open_app("天气"))
+        await asyncio.sleep(0)
+        first.receipt(dict(id=1, call=1, receipt="result", ok=True, detail="已打开天气"))
+        await job
+        first.finish_plan(True, "已打开天气")
+        second = board.start(request(2, "然后呢", "NEW"))
+        self.assertEqual(second.read_plan()[0]["items"][0]["receipt"], "已打开天气")
+        job = asyncio.create_task(second.ax_snapshot())
+        await asyncio.sleep(0)
+        data = dict(app="天气", controls=[dict(label="示例温度")])
+        second.receipt(dict(id=2, call=1, receipt="result", ok=True, data=data))
+        self.assertEqual(await job, data)
+        second.finish_plan(True, "这是读到的结果")
+        self.assertEqual(second.meta["state"], "completed")
+        self.assertEqual(second.meta["answer"], "这是读到的结果")
+        self.assertNotIn("示例温度", json.dumps(board.rows(), ensure_ascii=False))
 
 
 if __name__ == "__main__":

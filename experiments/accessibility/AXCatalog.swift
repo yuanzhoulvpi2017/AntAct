@@ -22,29 +22,31 @@ final class AXCatalog {
     let root: AXUIElement
     let window: AXUIElement
   }
-  private struct Button {
-    let node: AXUIElement
-    let role: String
-    let tab: Bool
+  struct Control: Equatable {
+    let role: String, subrole: String, label: String
+    let actions: [String]
     let sensitive: Bool
+  }
+  private struct Element {
+    let node: AXUIElement
+    let info: Control
   }
   enum Plan: Equatable {
     case open(String)
     case press([String])
-    case search(String, site: String = "")
+    case setValue(String, String)
+    case select(String)
+    case confirm(String)
   }
+  private(set) var processID: pid_t?
   private var target: Window?
   private var origin: NSRunningApplication?
   private var apps: [String: App] = [:]
-  private var buttons: [String: Button] = [:]
+  private var elements: [String: Element] = [:]
   private var revision = 0
   private var proposed: Plan?
   private var automatic = false
-  private let openSearch: (URL) -> Bool
-
-  init(openSearch: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
-    self.openSearch = openSearch
-  }
+  private static var serial = 0
 
   // Avoid ambiguous names, action delimiters, filenames, URLs and control characters.
   static func validName(_ name: String) -> Bool {
@@ -65,45 +67,21 @@ final class AXCatalog {
     case "ax_press":
       if let buttons = args["buttons"] as? [String], (1...12).contains(buttons.count),
          buttons.allSatisfy(validName) { return .press(buttons) }
-    case "web_search":
-      if let query = args["query"] as? String, let site = args["site"] as? String,
-        validQuery(query), searchURL(query, site: site) != nil { return .search(query, site: site) }
+    case "ax_set_value", "ax_select", "ax_confirm":
+      guard let id = args["target"] as? String, validName(id) else { break }
+      if tool == "ax_select" { return .select(id) }
+      if tool == "ax_confirm" { return .confirm(id) }
+      if let value = args["value"] as? String, (1...160).contains(value.count),
+         value.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil {
+        return .setValue(id, value)
+      }
     default: break
     }
-    throw Failure("无效的工具参数或未注册的搜索站点")
-  }
-
-  private static func validQuery(_ query: String) -> Bool {
-    !query.isEmpty && query.count <= 80 && query == query.trimmingCharacters(in: .whitespacesAndNewlines)
-      && query.rangeOfCharacter(from: .controlCharacters) == nil
-      && query.rangeOfCharacter(from: .newlines) == nil
-  }
-
-  private struct SearchRules: Decodable {
-    struct Site: Decodable {
-      let label: String, aliases: [String], host: String, path: String, parameter: String
-    }
-    let sites: [Site]
-  }
-  private static let rules: SearchRules? = {
-    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("search.json")
-    guard let bytes = try? Data(contentsOf: file) else { return nil }
-    return try? JSONDecoder().decode(SearchRules.self, from: bytes)
-  }()
-  static func searchURL(_ query: String, site: String = "") -> URL? {
-    let entry = rules?.sites.first { $0.label == site }
-    guard validQuery(query), site.isEmpty || entry != nil else { return nil }
-    var url = URLComponents()
-    url.scheme = "https"
-    url.host = entry?.host ?? "cn.bing.com"
-    url.path = entry?.path ?? "/search"
-    url.queryItems = [URLQueryItem(name: entry?.parameter ?? "q", value: query)]
-    url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-    return url.url
+    throw Failure("无效的工具或参数")
   }
 
   private func defaultBrowser() -> App? {
-    guard let probe = URL(string: "https://cn.bing.com/"),
+    guard let probe = URL(string: "https://example.org/"),
       let url = NSWorkspace.shared.urlForApplication(toOpen: probe),
       url.isFileURL, url.pathExtension == "app",
       let id = Bundle(url: url)?.bundleIdentifier else { return nil }
@@ -197,148 +175,204 @@ final class AXCatalog {
     return effects.contains(where: label.contains)
   }
 
+  static func protectedField(_ subrole: String, label: String) -> Bool {
+    let key = (subrole + label).lowercased().filter { !$0.isWhitespace }
+    return ["secure", "password", "passcode", "密码", "验证码", "密钥", "token", "secret", "one-time code"]
+      .contains(where: key.contains)
+  }
+
+  // Only the system's native search-field role permits automatic text replacement.
+  // Other editors and explicit confirmation actions require local approval.
   static func lowRisk(_ plan: Plan, text: String, app: String = "",
-                      roles: [String: String] = [:], tabs: Set<String> = []) -> Bool {
-    let source = text.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
-    func quoted(_ label: String) -> Bool {
-      let key = label.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
-      return !key.isEmpty && source.contains(key)
+                      controls: [String: Control] = [:]) -> Bool {
+    if case .open(let name) = plan {
+      return !sensitive(name) && text.localizedCaseInsensitiveContains(name)
+    }
+    guard !app.isEmpty, !sensitive(app) else { return false }
+    func ordinary(_ id: String, _ action: String) -> Bool {
+      guard let item = controls[id], !item.label.isEmpty, !item.sensitive,
+        !sensitive(item.label), item.actions.contains(action) else { return false }
+      return true
     }
     switch plan {
-    case .open(let name):
-      return quoted(name) && !sensitive(name)
-    case .search(let query, let site):
-      guard quoted(query), !sensitive(query), searchURL(query, site: site) != nil else { return false }
-      return site.isEmpty || rules?.sites.first(where: { $0.label == site })?.aliases.contains(where: quoted) == true
-    case .press(let keys):
-      guard let first = keys.first, !app.isEmpty, !sensitive(app),
-        keys.allSatisfy({ validName($0) && !sensitive($0) && roles[$0] != nil }) else { return false }
-      if keys.count == 1 {
-        let navigation = ["返回", "后退", "前进", "上一页", "下一页", "首页", "主页", "显示边栏", "隐藏边栏",
-                          "放大", "缩小", "back", "forward", "home", "zoom in", "zoom out"]
-        return quoted(first) && (tabs.contains(first) || roles[first] == "AXRadioButton"
-          || (roles[first] == "AXButton" && navigation.contains(first.lowercased())))
+    case .setValue(let id, let value):
+      return ordinary(id, "set_value") && controls[id]?.subrole == "AXSearchField"
+        && !sensitive(value) && value.count <= 80
+    case .select(let id):
+      return ordinary(id, "select")
+    case .press(let ids):
+      guard !ids.isEmpty else { return false }
+      return ids.allSatisfy { id in
+        guard ordinary(id, "press"), let item = controls[id] else { return false }
+        return ["AXButton", "AXRadioButton", "AXRow", "AXDisclosureTriangle"].contains(item.role)
+          && !["AXCloseButton", "AXMinimizeButton"].contains(item.subrole)
       }
-      // Automatic arithmetic requires an actual calculator layout, not just a numeric keypad.
-      let operations: Set<String> = ["加", "减", "乘", "除", "+", "-", "×", "÷", "*", "/", "plus", "minus", "multiply", "divide"]
-      let digits = Set((0...9).map(String.init))
-      let clear: Set<String> = ["全部清除", "清除", "AC", "C", "All Clear", "Clear"]
-      let expression = clear.contains(first) ? keys.dropFirst() : keys[...]
-      guard digits.allSatisfy({ roles[$0] == "AXButton" }),
-        keys.allSatisfy({ roles[$0] == "AXButton" }),
-        let last = expression.last, ["等于", "=", "equals"].contains(last.lowercased()) else { return false }
-      let parts = expression.dropLast().split(omittingEmptySubsequences: false) { operations.contains($0.lowercased()) }
-      return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(digits.contains) }
+    case .confirm, .open: return false
     }
   }
 
   func canAutoPerform(_ plan: Plan) -> Bool {
     automatic = false
-    guard proposed == plan, !shouldStop(), let action = try? validated(plan) else { return false }
-    if case .press(let names) = action {
+    guard proposed == plan, !shouldStop() else { return false }
+    if case .open = plan {
+      automatic = Self.lowRisk(plan, text: userText)
+    } else {
       guard let target, (try? check(target)) != nil,
         attr(target.window, kAXModalAttribute) as? Bool != true,
-        !Self.sensitive(attr(target.window, kAXTitleAttribute) as? String ?? ""),
-        names.allSatisfy({ buttons[$0]?.sensitive == false }) else { return false }
+        !Self.sensitive(attr(target.window, kAXTitleAttribute) as? String ?? "") else { return false }
+      automatic = Self.lowRisk(plan, text: userText, app: target.app.localizedName ?? "",
+                               controls: elements.mapValues { $0.info })
     }
-    automatic = Self.lowRisk(action, text: userText, app: target?.app.localizedName ?? "",
-                             roles: buttons.mapValues { $0.role }, tabs: Set(buttons.filter { $0.value.tab }.keys))
     return automatic
   }
 
-  // Traverse a small structural allowlist. Never walk menus, web content, rows,
-  // lists, scrolling documents or text fields. Never read AXValue.
-  private func scan(_ target: Window) throws -> [String: Button] {
-    try check(target)
-    let containers: Set<String> = ["AXWindow", "AXGroup", "AXSplitGroup", "AXToolbar",
-      "AXRadioGroup", "AXTabGroup", "AXLayoutArea"]
-    let controls: Set<String> = ["AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox",
-      "AXRadioButton", "AXDisclosureTriangle"]
-    var queue = [target.window], index = 0
-    var seen = Set<AXUIElement>()
-    var tabItems = Set<AXUIElement>()
-    var items: [(String, Button)] = []
-    let deadline = ProcessInfo.processInfo.systemUptime + 0.8
-    while index < queue.count {
-      guard queue.count <= 360, ProcessInfo.processInfo.systemUptime < deadline
-      else { throw Failure("当前控件树过大，无法确认唯一目标") }
-      let node = queue[index]
-      index += 1
-      guard seen.insert(node).inserted, let role = attr(node, kAXRoleAttribute) as? String
-      else { continue }
-      if containers.contains(role) {
-        if role == "AXTabGroup", let tabs = attr(node, "AXTabs") as? [AXUIElement] {
-          tabItems.formUnion(tabs)
-        }
-        var children: CFArray?
-        let status = AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0,
-                                                   361 - queue.count, &children)
-        if status == .success, let items = children as? [AXUIElement] {
-          queue += items
-        }
-        continue
-      }
-      guard controls.contains(role), attr(node, kAXEnabledAttribute) as? Bool == true else { continue }
-      var actions: CFArray?
-      guard AXUIElementCopyActionNames(node, &actions) == .success,
-        (actions as? [String])?.contains(kAXPressAction) == true else { continue }
-      let description = attr(node, kAXDescriptionAttribute) as? String
-      // A popup's title can be its selected value. Never read selection labels.
-      let title = role == "AXButton" ? attr(node, kAXTitleAttribute) as? String : nil
-      guard let label = [description, title].compactMap({ $0 }).first(where: { !$0.isEmpty }),
-        Self.validName(label), label.count <= 20 else { continue }
-      let risk = Self.sensitive(description ?? "") || Self.sensitive(title ?? "")
-      items.append((label, Button(node: node, role: role, tab: tabItems.contains(node), sensitive: risk)))
-    }
-    return Self.unique(items)
+  private func writable(_ node: AXUIElement, _ attribute: String) -> Bool {
+    var result = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(node, attribute as CFString, &result) == .success && result.boolValue
   }
 
-  func capture(includeApps: Bool = true) throws -> [String: Any] {
+  private func info(_ node: AXUIElement, role: String) -> Control? {
+    let subrole = attr(node, "AXSubrole") as? String ?? ""
+    let editor = ["AXTextField", "AXTextArea", "AXComboBox"].contains(role)
+    if Self.protectedField(subrole, label: "") { return nil }
+    let keys = editor ? ["AXDescription", "AXPlaceholderValue", "AXTitle"] :
+      (role == "AXStaticText" ? ["AXValue", "AXDescription", "AXTitle"] : ["AXDescription", "AXTitle"])
+    let labels = keys.compactMap { attr(node, $0) as? String }.filter { !$0.isEmpty }
+    guard !Self.protectedField(subrole, label: labels.joined(separator: " ")) else { return nil }
+    let label = String((labels.first ?? "").prefix(160)).split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+    var actions: [String] = []
+    if attr(node, "AXEnabled") as? Bool != false {
+      var raw: CFArray?
+      AXUIElementCopyActionNames(node, &raw)
+      let supported = raw as? [String] ?? []
+      if editor && writable(node, "AXValue") { actions.append("set_value") }
+      if editor && supported.contains("AXConfirm") { actions.append("confirm") }
+      if supported.contains("AXPress") && !editor { actions.append("press") }
+      if writable(node, "AXSelected") { actions.append("select") }
+    }
+    guard !actions.isEmpty || !label.isEmpty else { return nil }
+    let help = actions.isEmpty ? "" : (attr(node, "AXHelp") as? String ?? "")
+    return Control(role: role, subrole: subrole, label: label, actions: actions,
+                   sensitive: labels.contains(where: Self.sensitive) || Self.sensitive(help))
+  }
+
+  // Read a bounded window tree. Never export editor values, secure controls or AX handles.
+  private func scan(_ window: Window) throws -> [String: Any] {
+    try check(window)
+    Self.serial += 1
+    let prefix = "n\(Self.serial)_"
+    var queue: [(AXUIElement, String?)] = [(window.window, nil)]
+    var seen = Set<AXUIElement>()
+    var rows = [[String: Any]](), names: [(String, Element)] = []
+    var index = 0, truncated = false
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.2
+    while index < queue.count {
+      guard rows.count < 120, ProcessInfo.processInfo.systemUptime < deadline else {
+        truncated = true
+        break
+      }
+      let (node, parent) = queue[index]
+      index += 1
+      guard seen.insert(node).inserted, let role = attr(node, "AXRole") as? String,
+        attr(node, "AXHidden") as? Bool != true,
+        !["AXMenuBar", "AXMenu", "AXSecureTextField"].contains(role) else { continue }
+      var ancestor = parent
+      if role != "AXWindow", let control = info(node, role: role) {
+        let id = prefix + String(index)
+        var row: [String: Any] = ["id": id, "role": role, "label": control.label, "actions": control.actions]
+        if !control.subrole.isEmpty { row["subrole"] = control.subrole }
+        if let parent { row["parent"] = parent }
+        if let selected = attr(node, "AXSelected") as? Bool { row["selected"] = selected }
+        rows.append(row)
+        ancestor = id
+        let element = Element(node: node, info: control)
+        elements[id] = element
+        if control.actions.contains("press"), Self.validName(control.label), !control.label.hasPrefix(prefix) {
+          names.append((control.label, element))
+        }
+      }
+      if ["AXTextArea", "AXTextField", "AXComboBox", "AXStaticText"].contains(role) { continue }
+      var children: CFArray?
+      let limit = 500 - queue.count
+      if limit <= 0 { truncated = true; continue }
+      // Virtualized lists may contain many off-screen rows. Prefer what the app exposes as visible.
+      let visible = ["AXList", "AXTable", "AXOutline"].contains(role)
+        && AXUIElementCopyAttributeValues(node, "AXVisibleChildren" as CFString, 0, limit, &children) == .success
+      if visible || AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, limit, &children) == .success,
+         let items = children as? [AXUIElement] {
+        queue += items.map { ($0, ancestor) }
+        if items.count == limit { truncated = true }
+      }
+    }
+    if !truncated {
+      for (name, element) in Self.unique(names) {
+        elements[name] = element
+      }
+    }
+    try check(window)
+    return ["app": window.app.localizedName ?? "", "controls": rows, "truncated": truncated]
+  }
+
+  func capture(includeApps: Bool = true, expectedPID: pid_t? = nil) throws -> [String: Any] {
     revision += 1
     proposed = nil
-    target = nil
-    origin = nil
-    buttons = [:]
-    apps = [:]
+    elements.removeAll()
+    apps.removeAll()
     guard AXIsProcessTrusted() else { throw Failure("请先授予辅助功能权限") }
     guard !shouldStop() else { throw Failure("已停止") }
+    origin = NSWorkspace.shared.frontmostApplication
+    processID = origin?.processIdentifier
+    if let expectedPID, expectedPID != processID { throw Failure("前台应用已变化，已停止读取") }
+    target = origin.flatMap(front)
     if includeApps {
       apps = installed()
       apps["浏览器"] = defaultBrowser()
+      return ["apps": apps.keys.sorted()]
     }
-    let app = NSWorkspace.shared.frontmostApplication
-    origin = app
-    target = app.flatMap(front)
-    if let target { buttons = (try? scan(target)) ?? [:] }
-    return ["app": app?.localizedName ?? "", "apps": apps.keys.sorted(), "buttons": buttons.keys.sorted()]
+    guard let target else { throw Failure("没有可读取的前台窗口") }
+    return try scan(target)
   }
 
-  private func validated(_ plan: Plan) throws -> Plan {
-    switch plan {
-    case .open(let name) where apps[name] != nil: return plan
-    case .press(let names) where (1...12).contains(names.count) && names.allSatisfy({ buttons[$0] != nil }):
-      return plan
-    case .search(let query, let site) where Self.searchURL(query, site: site) != nil: return plan
-    default: throw Failure("目标不在当前快照或搜索站点未注册")
+  private func resolve(_ id: String, _ action: String) throws -> Element {
+    guard let target, let element = elements[id], element.info.actions.contains(action) else {
+      throw Failure("当前快照不存在该控件或不支持此操作")
     }
+    try check(target)
+    let node = element.node
+    guard let role = attr(node, "AXRole") as? String,
+      attr(node, "AXHidden") as? Bool != true,
+      info(node, role: role) == element.info,
+      let owner = attr(node, "AXWindow"), CFEqual(owner, target.window) else {
+      throw Failure("窗口或控件已变化")
+    }
+    return element
   }
 
   func describe(_ plan: Plan) throws -> String {
     proposed = nil
     automatic = false
     let message: String
-    switch try validated(plan) {
-    case .open(let name): message = "打开「" + name + "」"
-    case .search(let query, let site):
-      guard let host = Self.searchURL(query, site: site)?.host else { throw Failure("搜索站点不可用") }
-      message = "用默认浏览器在" + (site.isEmpty ? "必应" : site) + "（" + host + "）搜索「" + query + "」"
-    case .press(let names):
-      guard let target else { throw Failure("没有活动窗口") }
-      try check(target)
-      message = (target.app.localizedName ?? "当前应用") + " · 按下 " + names.joined(separator: " → ")
+    func label(_ id: String, _ action: String) throws -> String {
+      let info = try resolve(id, action).info
+      return info.label.isEmpty ? info.role + " " + id : info.label
+    }
+    switch plan {
+    case .open(let name):
+      guard apps[name] != nil else { throw Failure("应用未安装或名称不唯一") }
+      message = "打开「" + name + "」"
+    case .press(let ids):
+      guard (1...12).contains(ids.count) else { throw Failure("按钮数量无效") }
+      message = "按下 " + (try ids.map { try label($0, "press") }).joined(separator: " → ")
+    case .setValue(let id, let text):
+      message = try "在「" + label(id, "set_value") + "」填写「" + text + "」"
+    case .select(let id):
+      message = try "选择「" + label(id, "select") + "」"
+    case .confirm(let id):
+      message = try "确认「" + label(id, "confirm") + "」的输入"
     }
     proposed = plan
-    return message
+    if case .open = plan { return message }
+    return (target?.app.localizedName ?? "当前应用") + " · " + message
   }
 
   func perform(_ plan: Plan) async throws -> String {
@@ -351,11 +385,7 @@ final class AXCatalog {
     proposed = nil
     let token = revision
     try Task.checkCancellation()
-    switch try validated(plan) {
-    case .search(let query, let site):
-      guard let url = Self.searchURL(query, site: site), openSearch(url)
-      else { throw Failure("默认浏览器无法打开搜索页") }
-      return "已向默认浏览器提交" + (site.isEmpty ? "必应" : site) + "搜索「" + query + "」"
+    switch plan {
     case .open(let name):
       guard let origin, !origin.isTerminated,
         NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.processIdentifier
@@ -375,27 +405,48 @@ final class AXCatalog {
         if let active = NSWorkspace.shared.frontmostApplication,
           active.bundleIdentifier == app.bundle,
           active.bundleURL?.standardizedFileURL.path == app.url.standardizedFileURL.path,
-          front(active) != nil { return "已打开「" + name + "」" }
+          front(active) != nil {
+          processID = active.processIdentifier
+          return "已打开「" + name + "」"
+        }
       }
       throw Failure("未检测到应用的前台窗口")
-    case .press(let names):
-      guard let target else { throw Failure("没有活动窗口") }
-      for name in names {
+    case .press(let ids):
+      var labels = [String]()
+      for id in ids {
         try Task.checkCancellation()
-        guard token == revision, let before = buttons[name], let current = try scan(target)[name],
-          before.role == current.role, before.sensitive == current.sensitive, before.tab == current.tab
-        else { throw Failure("按钮已变化或不再唯一：" + name) }
-        if auto && (current.sensitive || attr(target.window, kAXModalAttribute) as? Bool == true
+        guard token == revision, let target else { throw Failure("已停止") }
+        let item = try resolve(id, "press")
+        if auto && (attr(target.window, kAXModalAttribute) as? Bool == true
           || Self.sensitive(attr(target.window, kAXTitleAttribute) as? String ?? "")) {
           throw Failure("当前界面需要确认，已停止")
         }
-        try check(target)
-        guard AXUIElementPerformAction(current.node, kAXPressAction as CFString) == .success
-        else { throw Failure("无法按下「" + name + "」") }
-        onPressed(name)
+        guard AXUIElementPerformAction(item.node, kAXPressAction as CFString) == .success
+        else { throw Failure("无法按下目标按钮") }
+        labels.append(item.info.label)
+        onPressed(item.info.label)
         try await Task.sleep(nanoseconds: 100_000_000)
       }
-      return "已按下 " + names.joined(separator: " → ")
+      return "已按下 " + labels.joined(separator: " → ")
+    case .setValue(let id, let text):
+      let item = try resolve(id, "set_value")
+      if writable(item.node, "AXFocused") {
+        _ = AXUIElementSetAttributeValue(item.node, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+      }
+      let field = try resolve(id, "set_value")
+      guard AXUIElementSetAttributeValue(field.node, kAXValueAttribute as CFString, text as CFString) == .success
+      else { throw Failure("应用不接受 AXValue 写入") }
+      return "已填写「" + item.info.label + "」"
+    case .select(let id):
+      let item = try resolve(id, "select")
+      guard AXUIElementSetAttributeValue(item.node, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success
+      else { throw Failure("应用未接受选择") }
+      return "已选择「" + item.info.label + "」"
+    case .confirm(let id):
+      let item = try resolve(id, "confirm")
+      guard AXUIElementPerformAction(item.node, kAXConfirmAction as CFString) == .success
+      else { throw Failure("应用未接受确认") }
+      return "已确认输入"
     }
   }
 }

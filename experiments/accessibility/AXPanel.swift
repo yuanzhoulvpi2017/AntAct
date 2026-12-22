@@ -280,6 +280,9 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
       let goal = label(right, row["text"] as? String ?? "", 9, y, col - 25, 15,
                        index == 0 ? ink : muted, .semibold, lines: 3)
       y += goal.frame.height + 2
+      if state == "completed", let answer = row["answer"] as? String, !answer.isEmpty {
+        y += label(right, answer, 9, y, col - 26, 14, teal, .medium, lines: 5).frame.height + 4
+      }
       let items = row["items"] as? [[String: Any]] ?? []
       for item in items {
         let key = item["state"] as? String ?? "pending"

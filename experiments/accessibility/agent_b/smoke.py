@@ -1,72 +1,77 @@
-"""Real AgentScope/DeepSeek with a simulated Mac. Never invokes a desktop action."""
+"""Real DeepSeek and AgentScope, with synthetic AX data and no desktop side effects."""
 
 import asyncio
-import os
 import logging
+import os
 
 import main
 
 
 async def test(model):
-    responses = []
-    board = main.Board(lambda event: responses.append(event))
-    for seq, text in enumerate(
-        (
-            "打开浏览器，进入B站，然后搜索编程教程",
-            "把刚才的关键词换成旅行",
-            "打开计算器，然后计算八十九乘七十八等于多少",
-            "打开浏览器，搜索B站",
-        ),
-        1,
-    ):
-        turn = board.start({"text": text, "id": seq, "intent": "APPEND" if seq == 2 else "NEW"})
-        job = asyncio.create_task(turn.run(model))
+    events = []
+    board = main.Board(events.append)
+    for i, text in enumerate(["好的，现在打开天气软件。", "然后呢，看一下北京的天气是怎么样。"], 1):
+        turn = board.start({"id": i, "text": text, "intent": "NEW"})
+        turn.job = asyncio.create_task(turn.run(model))
         calls = []
-        while not job.done():
+        typed = selected = False
+        while not turn.job.done():
             await asyncio.sleep(0.02)
-            while responses:
-                req = responses.pop(0)
+            while events:
+                req = events.pop(0)
                 if "call" not in req:
                     continue
-                calls.append((req["tool"], req["args"]))
-                turn.receipt(
-                    dict(
-                        req,
-                        receipt="result",
-                        ok=True,
-                        detail="成功",
-                        data={
-                            "app": "计算器",
-                            "buttons": list("0123456789") + ["等于", "乘", "加", "全部清除"],
+                tool, args = req["tool"], req["args"]
+                print(i, tool, args, flush=True)
+                calls.append(tool)
+                data = None
+                if tool == "open_app":
+                    assert args["name"] == "天气" and i == 1
+                    detail = "已打开「天气」"
+                elif tool == "ax_snapshot":
+                    items = [
+                        {
+                            "role": "AXTextField",
+                            "subrole": "AXSearchField",
+                            "id": "n1",
+                            "label": "城市或机场",
+                            "actions": ["set_value"],
                         }
-                        if req["tool"] == "ax_snapshot"
-                        else "成功",
-                    )
-                )
-        await job
-        print(seq, turn.meta["state"], turn.meta["detail"], calls, flush=True)
+                    ]
+                    if selected:
+                        items.append({"role": "AXStaticText", "label": "北京 18°C 晴", "actions": []})
+                    elif typed:
+                        items.append(
+                            {"role": "AXRow", "id": "n2", "label": "北京，中国", "actions": ["select"]}
+                        )
+                    data = {"app": "天气", "controls": items}
+                    detail = "已读取前台控件"
+                elif tool == "ax_set_value":
+                    assert i == 2 and args == {"target": "n1", "value": "北京"}
+                    typed = True
+                    detail = "已填写"
+                elif tool == "ax_select":
+                    assert typed and args["target"] == "n2"
+                    selected = True
+                    detail = "已选中"
+                else:
+                    raise AssertionError(tool)
+                turn.receipt(dict(req, receipt="result", ok=True, detail=detail, data=data or detail))
+        await turn.job
+        print(i, turn.meta["state"], turn.meta["detail"], turn.meta["supersedes"], flush=True)
         assert turn.meta["state"] == "completed"
-        if seq in (1, 2, 4):
-            assert calls == [
-                (
-                    "web_search",
-                    {"site": "B站" if seq < 4 else "", "query": {1: "编程教程", 2: "旅行", 4: "B站"}[seq]},
-                )
-            ]
+        if i == 1:
+            assert "open_app" in calls
         else:
-            assert calls[:3] == [
-                ("open_app", {"name": "计算器"}),
-                ("ax_snapshot", {}),
-                ("ax_press", {"buttons": ["全部清除", "8", "9", "乘", "7", "8", "等于"]}),
-            ]
-            assert all(name == "ax_snapshot" for name, _ in calls[3:])
+            assert turn.meta["supersedes"] == 1
+            assert selected and calls[-1] == "ax_snapshot" and "18" in turn.meta["answer"]
 
 
 async def start():
     logging.disable(logging.CRITICAL)
     model = main.build_model(os.environ["DEEPSEEK_API_KEY"])
     try:
-        await asyncio.wait_for(test(model), 90)
+        await asyncio.wait_for(test(model), 100)
     finally:
         await model.client.close()
 
