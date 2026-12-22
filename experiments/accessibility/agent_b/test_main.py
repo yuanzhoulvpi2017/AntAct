@@ -13,6 +13,9 @@ import main
 
 class PlannerTest(unittest.IsolatedAsyncioTestCase):
     async def test_real_sdk_mock_transport(self):
+        replies = iter(["PRESS 秒表", "OPEN 浏览器", "SITE_SEARCH B站|编程教程"])
+        calls = []
+
         def handle(request):
             self.assertEqual(str(request.url), "https://api.deepseek.com/chat/completions")
             body = json.loads(request.content)
@@ -20,11 +23,12 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(body["model"], "deepseek-flash")
             self.assertEqual(body["response_format"], {"type": "json_object"})
             self.assertNotIn("secret-local-data", request.content.decode())
+            calls.append(body["messages"])
             return httpx.Response(200, json={
                 "id": "test", "object": "chat.completion", "created": 1,
                 "model": body["model"],
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {
-                    "role": "assistant", "content": '{"plan":"PRESS 秒表"}',
+                    "role": "assistant", "content": json.dumps({"plan": next(replies)}),
                 }}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
             })
@@ -40,6 +44,15 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             req = {"text": "切换到秒表", "app": "时钟", "buttons": ["秒表", "计时器"],
                    "audio": "secret-local-data", "image": "secret-local-data"}
             self.assertEqual(await main.propose(model, req), "PRESS 秒表")
+            search = {"text": "打开浏览器，进入B站，然后搜索编程教程", "apps": ["浏览器"]}
+            self.assertEqual(await main.propose(model, search), "SITE_SEARCH B站|编程教程")
+            self.assertEqual(len(calls), 3)
+            self.assertIn("PRESS 按钮名", json.dumps(calls[0][0], ensure_ascii=False))
+            self.assertNotIn("SITE_SEARCH", json.dumps(calls[0][0], ensure_ascii=False))
+            self.assertIn("SITE_SEARCH", json.dumps(calls[1][0], ensure_ascii=False))
+            self.assertNotIn("PRESS 按钮名", json.dumps(calls[1][0], ensure_ascii=False))
+            self.assertIn("validation_error", json.dumps(calls[2]))
+            self.assertEqual(await main.propose(model, {"text": "在其他网站搜索编程教程"}), "WAIT")
 
     def test_contract(self):
         ctx = main.context({"text": "请求", "apps": ["时钟"], "buttons": ["甲", "乙", "乙"]})
@@ -82,6 +95,27 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
                                 "scene": "搜索星空", "prior": "搜索星空"})
             with self.assertRaises(ValueError, msg=text):
                 main.validate({"plan": plan}, ctx)
+
+    def test_site_search_keeps_site_and_entire_query(self):
+        plan = "SITE_SEARCH B站|编程教程"
+        for text in ("打开浏览器，进入b站，然后搜索编程教程", "在 B 站上搜索编程教程",
+                     "哔哩哔哩搜编程教程", "进入 bilibili，再搜索一下“编程教程”。"):
+            ctx = main.context({"text": text, "apps": ["浏览器"], "app": "计算器",
+                                "buttons": ["搜索"], "scene": "搜索别的词", "prior": "搜索旅行"})
+            self.assertEqual(ctx["search_plan"], plan)
+            self.assertEqual(main.validate({"plan": plan}, ctx), plan)
+            for bad in ["OPEN 浏览器", "SEARCH 编程教程", "PRESS 搜索",
+                        "SITE_SEARCH B站|编程", "SITE_SEARCH 其他站|编程教程",
+                        "SITE_SEARCH B站|编程教程|发送", "SITE_SEARCH B站|https://example.org"]:
+                with self.assertRaises(ValueError, msg=(text, bad)):
+                    main.validate({"plan": bad}, ctx)
+        for text in ("搜索B站", "在B站搜索", "在其他网站搜索编程教程", "进入B站，然后搜索编程教程并打开第一条",
+                     "不要在B站搜编程教程", "在B站搜索https://example.com", "在B站搜索编程教程，然后点击"):
+            ctx = main.context({"text": text, "apps": ["浏览器"]})
+            with self.assertRaises(ValueError, msg=text):
+                main.validate({"plan": plan}, ctx)
+            with self.assertRaises(ValueError, msg=text):
+                main.validate({"plan": "OPEN 浏览器"}, ctx)
 
     def test_search_correction(self):
         ctx = main.context({"text": "搜索C站", "prior": "搜索B站", "update": "改成C站", "supersedes": 5})

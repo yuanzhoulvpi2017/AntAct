@@ -62,7 +62,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
     panel.ready = bReady
     if !active && !listening && dialogue.goal.isEmpty && observing == nil {
       show(observerState + (bReady ? "  ·  B 已就绪" : "  ·  B 连接中"),
-           "试试「打开浏览器，搜索 B 站」。可以接着说「改成其他关键词」。")
+           "试试「在 B 站搜索编程教程」。可以接着说「改成旅行」。")
     }
   }
 
@@ -273,7 +273,8 @@ final class AXSession: NSObject, NSApplicationDelegate {
     }
     do {
       // Web search needs no desktop snapshot or installed application inventory.
-      let search = AXCatalog.searchQuery(goal) != nil
+      let target = AXCatalog.searchTarget(goal)
+      let search = target != nil || AXCatalog.browserSearch(goal)
       var packet: [String: Any] = search ? ["app": "", "apps": [], "buttons": []]
         : try catalog.capture(includeApps: opened.isEmpty)
       let front = packet["app"] as? String ?? ""
@@ -287,9 +288,10 @@ final class AXSession: NSObject, NSApplicationDelegate {
       packet.merge(dialogue.packet()) { _, new in new }
       packet["scene"] = search ? "" : scene
       try log().log("plan_request", ["id": id, "text": goal, "app": front, "buttons": count,
-        "apps": packet["apps"] ?? [], "supersedes": dialogue.supersedes, "update": dialogue.update])
+        "apps": packet["apps"] ?? [], "search_site": target?.site ?? "", "supersedes": dialogue.supersedes, "update": dialogue.update])
       snapshot = catalog
-      show("B · DeepSeek", search ? "正在准备网页搜索…" :
+      let searchLabel = target.flatMap { $0.site.isEmpty ? nil : $0.site } ?? "网页"
+      show("B · DeepSeek", search ? "正在准备" + searchLabel + "搜索…" :
         "当前应用「" + front + "」，可选按钮 " + String(count) + " 个。正在选择…", working: true)
       try b.send(packet)
       dialogue.markSubmitted()
@@ -339,7 +341,9 @@ final class AXSession: NSObject, NSApplicationDelegate {
       return
     }
     guard plan != "WAIT" else {
-      if dialogue.opened.isEmpty { show("B · 未执行", "没有匹配到可执行操作，可以继续补充。") }
+      if AXCatalog.browserSearch(dialogue.goal) && AXCatalog.searchTarget(dialogue.goal) == nil {
+        show("B · 未执行", "当前支持必应网页搜索和 B 站站内搜索。请明确站点和搜索词。")
+      } else if dialogue.opened.isEmpty { show("B · 未执行", "没有匹配到可执行操作，可以继续补充。") }
       else { show("已打开「" + dialogue.opened + "」", "没有其他可执行按钮。") }
       return
     }
@@ -350,6 +354,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
       else { show("待确认 · 可改口或取消", description + "\n" + plan) }
     } catch {
       try? b.send(["id": revision, "receipt": "failed", "detail": error.localizedDescription])
+      try? records?.log("blocked", ["id": revision, "plan": plan, "reason": error.localizedDescription])
       show("已拦截", error.localizedDescription)
     }
   }
@@ -379,7 +384,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
             return
           }
         }
-        show(plan.hasPrefix("SEARCH ") ? "已提交搜索 · 请核对浏览器" : "已执行 · 请核对界面", receipt)
+        show(plan.hasPrefix("SEARCH ") || plan.hasPrefix("SITE_SEARCH ") ? "已提交搜索 · 请核对浏览器" : "已执行 · 请核对界面", receipt)
       } catch {
         if id == revision {
           try? b.send(["id": id, "receipt": "failed", "detail": error.localizedDescription])

@@ -29,6 +29,8 @@ class IntentTest(unittest.TestCase):
 
     def test_new_goal(self):
         for text in ("打开浏览器，搜索b站", "对，打开浏览器，然后搜索B站。",
+                     "打开浏览器，进入b站，然后搜索编程教程", "请在哔哩哔哩搜索旅行",
+                     "在 B 站 上 搜索编程", "进入B站，然后搜索猫咪。", "B站搜旅行",
                      "请在默认浏览器中搜索 Swift UI！", "搜索 B 站", "切换到秒表",
                      "打开计算器，然后计算八十九乘七十八等于多少", "点击发送"):
             self.assertEqual(observer.intent(text, "上个目标"), "NEW", text)
@@ -36,6 +38,7 @@ class IntentTest(unittest.TestCase):
 
     def test_followups_need_context(self):
         for text in ("然后搜索 B 站", "接着，帮我打开时钟", "改成 C 站", "再加上音乐",
+                     "接着在B站搜索旅行", "然后进入B站，搜索视频",
                      "补充一下，按下七", "再点击返回", "然后计算八十九乘七十八等于多少？"):
             self.assertEqual(observer.intent(text, "上个目标"), "APPEND", text)
         for text in ("改成 C 站", "加上音乐", "B 站"):

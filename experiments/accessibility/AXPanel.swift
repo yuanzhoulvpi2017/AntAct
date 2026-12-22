@@ -133,7 +133,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     button(confirm, #selector(approve), 477, 64, 109)
     confirm.bezelColor = .systemTeal
     let notice = NSTextField(wrappingLabelWithString:
-      "打开应用、必应搜索和普通按钮自动执行。高风险或不确定的操作需确认。\n语音和可选主屏发往 Ubuntu，指令、界面摘要和控件名发往 DeepSeek。本机记录保留两天。")
+      "打开应用、网页和站内搜索、普通按钮自动执行。高风险或不确定的操作需确认。\n语音和可选主屏发往 Ubuntu，指令、界面摘要和控件名发往 DeepSeek。本机记录保留两天。")
     notice.font = .systemFont(ofSize: 12)
     notice.textColor = .secondaryLabelColor
     add(notice, 20, 11, 560, 42)
@@ -179,6 +179,10 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
         let action: String
         if plan.hasPrefix("OPEN ") { action = "打开「" + plan.dropFirst(5) + "」" }
         else if plan.hasPrefix("SEARCH ") { action = "搜索「" + plan.dropFirst(7) + "」" }
+        else if plan.hasPrefix("SITE_SEARCH ") {
+          let parts = plan.dropFirst(12).split(separator: "|", maxSplits: 1)
+          action = parts.count == 2 ? "在" + parts[0] + "搜索「" + parts[1] + "」" : plan
+        }
         else if plan.hasPrefix("PRESS ") {
           action = "按下 " + plan.dropFirst(6).replacingOccurrences(of: "|", with: " → ")
         } else { action = plan }

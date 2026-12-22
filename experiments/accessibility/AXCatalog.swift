@@ -32,7 +32,7 @@ final class AXCatalog {
   enum Plan: Equatable {
     case open(String)
     case press([String])
-    case search(String)
+    case search(String, site: String = "")
   }
   private var target: Window?
   private var origin: NSRunningApplication?
@@ -64,18 +64,19 @@ final class AXCatalog {
                     userText: String = "") throws -> Plan {
     guard userText.range(of: cancel, options: [.regularExpression, .caseInsensitive]) == nil
     else { throw Failure("已取消操作") }
-    if !plan.hasPrefix("SEARCH "),
-      userText.range(of: #"搜索|搜一搜|搜下|搜一下|查找|\bsearch\b"#,
-                     options: [.regularExpression, .caseInsensitive]) != nil,
-      userText.contains("浏览器") || plan == "OPEN 浏览器" {
-      throw Failure("搜索请求必须包含完整搜索词")
+    if let target = searchTarget(userText) {
+      let prefix = target.site.isEmpty ? "SEARCH " : "SITE_SEARCH " + target.site + "|"
+      guard plan.hasPrefix(prefix), plan.utf8.count <= 360,
+        let query = searchQuery(userText, proposed: String(plan.dropFirst(prefix.count)))
+      else { throw Failure("提议与原话中的搜索站点或关键词不一致，未执行") }
+      return .search(query, site: target.site)
+    }
+    if browserSearch(userText) {
+      throw Failure("无法确定搜索站点或关键词。请说「在 B 站搜索…」或「搜索…」。")
     }
     if plan.hasPrefix("OPEN ") {
       let name = String(plan.dropFirst(5))
       if validName(name), apps.contains(name) { return .open(name) }
-    } else if plan.hasPrefix("SEARCH "), plan.utf8.count <= 300,
-      let query = searchQuery(userText, proposed: String(plan.dropFirst(7))) {
-      return .search(query)
     } else if plan.hasPrefix("PRESS "), plan.utf8.count <= 2048 {
       let names = plan.dropFirst(6).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
       if (1...12).contains(names.count), names.allSatisfy({ validName($0) && buttons.contains($0) }) {
@@ -85,8 +86,40 @@ final class AXCatalog {
     throw Failure("指令不完整或目标不在当前可用列表")
   }
 
-  // Only return the user's own words. No generated expansions, URLs or arbitrary parameters.
+  // Same grammar and list of registered destinations as the planner. Only the
+  // local catalogue can supply the host/path; a model can only echo the label.
+  private struct SearchRules: Decodable {
+    struct Site: Decodable {
+      let label: String, aliases: [String], host: String, path: String, parameter: String
+    }
+    let prefix: String
+    let sites: [Site]
+  }
+  private static let rules: SearchRules? = {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("search.json")
+    guard let bytes = try? Data(contentsOf: file) else { return nil }
+    return try? JSONDecoder().decode(SearchRules.self, from: bytes)
+  }()
+  private static let searchPrefix: NSRegularExpression? = {
+    guard let rules else { return nil }
+    let aliases = rules.sites.flatMap(\.aliases).map { name in
+      name.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: " *")
+    }
+    let pattern = rules.prefix.replacingOccurrences(of: "@sites@", with: aliases.joined(separator: "|"))
+    return try? NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+  }()
+
+  static func browserSearch(_ text: String) -> Bool {
+    text.range(of: #"浏览器|^(?:请|帮我|给我|先|然后)*(?:进入|前往|访问|在|去|上)"#,
+               options: .regularExpression) != nil &&
+      text.range(of: #"搜|查找|\bsearch\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+  }
+
   static func searchQuery(_ text: String, proposed: String? = nil) -> String? {
+    searchTarget(text, proposed: proposed)?.query
+  }
+
+  static func searchTarget(_ text: String, proposed: String? = nil) -> (site: String, query: String)? {
     let valid = #"\A[\p{L}\p{N}_][\p{L}\p{N}_ +\-]{0,79}\z"#
     guard text.utf8.count <= 1024,
       text.rangeOfCharacter(from: .controlCharacters) == nil,
@@ -94,9 +127,16 @@ final class AXCatalog {
       text.range(of: cancel, options: [.regularExpression, .caseInsensitive]) == nil
     else { return nil }
     let source = text.precomposedStringWithCompatibilityMapping
-    let prefix = #"\A *(?:(?:对的?|好的?|嗯|请|帮我|给我|麻烦你?|先|然后|再|接着|并且?|在网上|网上|上网|(?:打开|启动|使用|用|在) *(?:默认 *)?浏览器(?:里|中)?)[ ，,。]*)*(?:搜索|搜一下|搜下|搜一搜|搜寻|查找|search\b)(?:一下)?[ ：:，,]*"#
-    guard let match = source.range(of: prefix, options: [.regularExpression, .caseInsensitive]) else { return nil }
-    let query = String(source[match.upperBound...]).trimmingCharacters(
+    guard let match = searchPrefix?.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
+      let full = Range(match.range, in: source) else { return nil }
+    var site = ""
+    if let range = Range(match.range(at: 1), in: source) {
+      let name = source[range].replacingOccurrences(of: " ", with: "").lowercased()
+      guard let entry = rules?.sites.first(where: { $0.aliases.map { $0.lowercased() }.contains(name) })
+      else { return nil }
+      site = entry.label
+    }
+    let query = String(source[full.upperBound...]).trimmingCharacters(
       in: CharacterSet(charactersIn: " ,。?!，！？“”‘’\"'「」"))
     func key(_ value: String) -> String { value.replacingOccurrences(of: " ", with: "").lowercased() }
     let blocked = #"取消|停止|暂停|停下|撤销|放弃|改成|改为|先停|等等|然后|再打开|并打开|点击|点开|打开第|搜索|搜一下"#
@@ -108,15 +148,17 @@ final class AXCatalog {
         proposed == proposed.trimmingCharacters(in: .whitespaces), key(query) == key(proposed)
       else { return nil }
     }
-    return query
+    return (site, query)
   }
 
-  static func searchURL(_ query: String) -> URL? {
+  static func searchURL(_ query: String, site: String = "") -> URL? {
+    let entry = rules?.sites.first { $0.label == site }
+    guard site.isEmpty || entry != nil else { return nil }
     var url = URLComponents()
     url.scheme = "https"
-    url.host = "cn.bing.com"
-    url.path = "/search"
-    url.queryItems = [URLQueryItem(name: "q", value: query)]
+    url.host = entry?.host ?? "cn.bing.com"
+    url.path = entry?.path ?? "/search"
+    url.queryItems = [URLQueryItem(name: entry?.parameter ?? "q", value: query)]
     url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     return url.url
   }
@@ -230,7 +272,9 @@ final class AXCatalog {
     guard !text.isEmpty, text.utf8.count <= 1024, !sensitive(text),
       text.rangeOfCharacter(from: .controlCharacters) == nil,
       text.range(of: cancel, options: [.regularExpression, .caseInsensitive]) == nil else { return false }
-    if case .search(let query) = plan { return searchQuery(text, proposed: query) != nil }
+    if case .search(let query, let site) = plan {
+      return searchTarget(text, proposed: query)?.site == site
+    }
     func compact(_ s: String) -> String {
       s.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }
     }
@@ -407,7 +451,9 @@ final class AXCatalog {
     let message: String
     switch try validated(plan) {
     case .open(let name): message = "打开「" + name + "」"
-    case .search(let query): message = "用默认浏览器在必应 Bing（cn.bing.com）搜索「" + query + "」"
+    case .search(let query, let site):
+      guard let host = Self.searchURL(query, site: site)?.host else { throw Failure("搜索站点不可用") }
+      message = "用默认浏览器在" + (site.isEmpty ? "必应" : site) + "（" + host + "）搜索「" + query + "」"
     case .press(let names):
       guard let target else { throw Failure("没有活动窗口") }
       try check(target)
@@ -428,10 +474,10 @@ final class AXCatalog {
     let token = revision
     try Task.checkCancellation()
     switch try validated(plan) {
-    case .search(let query):
-      guard let url = Self.searchURL(query), openSearch(url)
-      else { throw Failure("默认浏览器无法打开必应搜索") }
-      return "已向默认浏览器提交必应搜索「" + query + "」"
+    case .search(let query, let site):
+      guard let url = Self.searchURL(query, site: site), openSearch(url)
+      else { throw Failure("默认浏览器无法打开搜索页") }
+      return "已向默认浏览器提交" + (site.isEmpty ? "必应" : site) + "搜索「" + query + "」"
     case .open(let name):
       guard let origin, !origin.isTerminated,
         NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.processIdentifier

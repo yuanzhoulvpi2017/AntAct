@@ -33,6 +33,23 @@ struct TestAXCatalog {
       try? AXCatalog.parse(reply, apps: [], buttons: [], userText: source)
     }
     precondition(search("打开浏览器，搜索b站") == .search("b站"))
+    let sitePlan = "SITE_SEARCH B站|编程教程"
+    for phrase in ["打开浏览器，进入b站，然后搜索编程教程", "在 B 站上搜索编程教程",
+                   "哔哩哔哩搜编程教程", "进入 bilibili，再搜索一下“编程教程”。"] {
+      precondition(search(phrase, sitePlan) == .search("编程教程", site: "B站"), phrase)
+      precondition(search(phrase, "SEARCH 编程教程") == nil)
+      precondition(search(phrase, "SITE_SEARCH B站|编程") == nil)
+      precondition(search(phrase, "SITE_SEARCH 其他|编程教程") == nil)
+      precondition((try? AXCatalog.parse("OPEN 浏览器", apps: ["浏览器"], buttons: [],
+                                       userText: phrase)) == nil)
+    }
+    precondition(search("搜索编程教程", sitePlan) == nil)
+    precondition(search("在B站搜索https://example.org", "SITE_SEARCH B站|https://example.org") == nil)
+    precondition(search("在其他网站搜索编程教程", sitePlan) == nil)
+    precondition(search("别在B站搜索编程教程", sitePlan) == nil)
+    precondition(AXCatalog.searchURL("猫咪", site: "未知") == nil)
+    let siteURL = AXCatalog.searchURL("Swift C++", site: "B站")!
+    precondition(siteURL.absoluteString == "https://search.bilibili.com/all?keyword=Swift%20C%2B%2B")
     precondition(search("对，打开浏览器，然后搜索 B 站。") == .search("B 站"))
     precondition(search("请在默认浏览器中搜索 Swift UI！", "SEARCH swift ui") == .search("Swift UI"))
     precondition(search("请帮我搜索一下“清明节”！", "SEARCH 清明节") == .search("清明节"))

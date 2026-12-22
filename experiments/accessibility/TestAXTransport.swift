@@ -25,17 +25,33 @@ struct TestAXTransport {
     if live {
       try b.start { events.append($0) }
       try await wait { events.last?["ready"] as? Bool == true }
-      for (id, text) in [(1, "打开浏览器，搜索b站"), (3, "对，打开浏览器，然后搜索B站。")] {
-        let candidates = id == 1 ? ["浏览器"] : []
+      let cases = [
+        (1, "打开浏览器，搜索b站", "SEARCH B站"),
+        (3, "对，打开浏览器，然后搜索B站。", "SEARCH B站"),
+        (4, "打开浏览器，进入b站，然后搜索编程教程", "SITE_SEARCH B站|编程教程"),
+        (5, "请在哔哩哔哩搜索旅行", "SITE_SEARCH B站|旅行"),
+      ]
+      for (id, text, expected) in cases {
+        let candidates = id == 1 || id == 4 ? ["浏览器"] : []
         try b.send(["id": id, "text": text, "app": "ChatGPT", "buttons": [], "apps": candidates])
         try await wait { events.last?["id"] as? Int == id }
         let reply = events.last!
-        guard let plan = reply["plan"] as? String, plan == "SEARCH B站" else {
+        guard let plan = reply["plan"] as? String, plan == expected else {
           print(reply["error"] ?? "Missing SEARCH proposal"); exit(1)
         }
-        let catalog = AXCatalog()
+        var urls: [URL] = []
+        let catalog = AXCatalog { urls.append($0); return true }
         catalog.userText = text
         print(id, plan, reply["ms"] ?? "?", "ms", try catalog.describe(plan))
+        precondition(catalog.canAutoPerform(plan))
+        if id >= 4 {
+          _ = try await catalog.perform(plan)
+          let keyword = String(expected.split(separator: "|").last!)
+          precondition(urls.count == 1 && urls[0].host == "search.bilibili.com")
+          let url = URLComponents(url: urls[0], resolvingAgainstBaseURL: false)!
+          precondition(url.queryItems == [URLQueryItem(name: "keyword", value: keyword)])
+          print("test sink", urls[0].absoluteString)
+        }
         try b.send(["cancel": id])
         try await wait {
           let tasks = events.last?["tasks"] as? [[String: Any]]

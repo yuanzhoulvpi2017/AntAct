@@ -62,9 +62,16 @@ struct AXDialogue {
     if let lead = correction ?? addition {
       let value = String(suffix[lead.upperBound...])
       guard !value.isEmpty else { return "" }
-      if AXCatalog.searchQuery(value) != nil { return value }
-      if let term = AXCatalog.searchQuery(previous) {
-        return "搜索 " + (correction == nil ? term + " " : "") + value
+      if let next = AXCatalog.searchTarget(value) {
+        if next.site.isEmpty, value.hasPrefix("搜") || value.hasPrefix("查找"),
+           let old = AXCatalog.searchTarget(previous), !old.site.isEmpty {
+          return "在" + old.site + "搜索 " + next.query
+        }
+        return value
+      }
+      if let target = AXCatalog.searchTarget(previous) {
+        let prefix = target.site.isEmpty ? "搜索 " : "在" + target.site + "搜索 "
+        return prefix + (correction == nil ? target.query + " " : "") + value
       }
       if correction != nil {
         if previous.hasPrefix("打开"), !value.hasPrefix("打开"),
@@ -73,14 +80,21 @@ struct AXDialogue {
       }
       if unfinished { return previous + " " + value }
     }
+    if let old = AXCatalog.searchTarget(previous), !old.site.isEmpty,
+      let follow = AXCatalog.searchTarget(suffix), follow.site.isEmpty,
+      suffix.hasPrefix("搜") || suffix.hasPrefix("查找") {
+      return "在" + old.site + "搜索 " + follow.query
+    }
     if unfinished && AXCatalog.searchQuery(suffix) == nil { return previous + " " + suffix }
+    let combined = previous + "，然后" + suffix
+    if let target = AXCatalog.searchTarget(combined), !target.site.isEmpty { return combined }
     // Keep the earlier goal in prior, but never authorize a second dispatch of
     // something already sent to macOS. B also receives the actual step receipts.
     if progressed || !opened.isEmpty ||
         (AXCatalog.searchQuery(suffix) != nil && AXCatalog.searchQuery(previous) != nil) {
       return suffix
     }
-    return previous + "，然后" + suffix
+    return combined
   }
 
   mutating func markSubmitted() { submitted = revision }
