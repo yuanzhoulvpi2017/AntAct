@@ -15,6 +15,8 @@ async def test(model):
         turn.job = asyncio.create_task(turn.run(model))
         calls = []
         typed = selected = False
+        candidate = "n2"
+        refreshed = False
         while not turn.job.done():
             await asyncio.sleep(0.02)
             while events:
@@ -41,8 +43,9 @@ async def test(model):
                     if selected:
                         items.append({"role": "AXStaticText", "label": "北京 18°C 晴", "actions": []})
                     elif typed:
+                        refreshed = candidate == "n3"
                         items.append(
-                            {"role": "AXRow", "id": "n2", "label": "北京，中国", "actions": ["select"]}
+                            {"role": "AXRow", "id": candidate, "label": "北京，中国", "actions": ["select"]}
                         )
                     data = {"app": "天气", "controls": items}
                     detail = "已读取前台控件"
@@ -51,7 +54,22 @@ async def test(model):
                     typed = True
                     detail = "已填写"
                 elif tool == "ax_select":
-                    assert typed and args["target"] == "n2"
+                    assert typed and args["target"] == candidate
+                    if candidate == "n2":
+                        # The row was replaced before dispatch. Only another
+                        # observation reveals the replacement ID to the model.
+                        candidate = "n3"
+                        turn.receipt(
+                            dict(
+                                req,
+                                receipt="result",
+                                ok=False,
+                                error="窗口或控件已变化",
+                                execution="not_started",
+                            )
+                        )
+                        continue
+                    assert refreshed
                     selected = True
                     detail = "已选中"
                 else:
@@ -64,6 +82,7 @@ async def test(model):
             assert "open_app" in calls
         else:
             assert turn.meta["supersedes"] == 1
+            assert len(turn.meta["failures"]) == 1 and calls.count("ax_set_value") == 1
             assert selected and calls[-1] == "ax_snapshot" and "18" in turn.meta["answer"]
 
 

@@ -371,7 +371,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
         try receipt("proposed", ["detail": description])
         panel.approval(description)
       }
-    } catch { failure(error) }
+    } catch { failure(error, started: false) }
   }
 
   private func receipt(_ kind: String, _ fields: [String: Any] = [:]) throws {
@@ -382,10 +382,12 @@ final class AXSession: NSObject, NSApplicationDelegate {
     try b.send(event)
   }
 
-  private func failure(_ error: Error) {
+  private func failure(_ error: Error, started: Bool) {
     let reason = error.localizedDescription
-    try? records?.log("blocked", ["id": revision, "call": lastCall, "reason": reason])
-    try? receipt("result", ["ok": false, "error": reason])
+    let execution = started ? "unknown" : "not_started"
+    snapshot = nil
+    try? records?.log("blocked", ["id": revision, "call": lastCall, "reason": reason, "execution": execution])
+    try? receipt("result", ["ok": false, "error": reason, "execution": execution])
     proposal = nil
     panel.approval(nil)
     watchdog()
@@ -398,15 +400,17 @@ final class AXSession: NSObject, NSApplicationDelegate {
     watchdog()
     Task {
       guard active, id == revision, call == lastCall else { return }
+      var started = false
       do {
         try records?.log("dispatch", ["id": id, "call": call, "automatic": automatic])
         try receipt("running", ["detail": description])
+        started = true
         let detail = try await catalog.perform(plan)
         guard active, id == revision, call == lastCall else { return }
         observedPID = catalog.processID
         try receipt("result", ["ok": true, "detail": detail])
         try? records?.log("executed", ["id": id, "call": call, "receipt": detail])
-      } catch { if active && id == revision && call == lastCall { failure(error) } }
+      } catch { if active && id == revision && call == lastCall { failure(error, started: started) } }
     }
   }
 }

@@ -26,6 +26,11 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             ("read_plan", {}),
             ("revise_plan", {"steps": ["open_app"], "continue_from": 0}),
             ("open_app", {"name": "计算器"}),
+            ("ax_snapshot", {}),
+            ("ax_press", {"buttons": ["n3_31"]}),
+            ("revise_plan", {"steps": ["ax_snapshot", "ax_press"], "continue_from": 0}),
+            ("ax_snapshot", {}),
+            ("ax_press", {"buttons": ["n4_56"]}),
             ("finish_plan", {"completed": True, "answer": "已打开"}),
         ]
         received = []
@@ -101,8 +106,29 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(job.done())
             self.assertEqual(turn.meta["state"], "running")
             turn.receipt({"id": 2, "call": 1, "receipt": "result", "ok": True, "detail": "Mac 回执"})
+            for call, button in [(2, "n3_31"), (4, "n4_56")]:
+                for index, tool in [(call, "ax_snapshot"), (call + 1, "ax_press")]:
+                    async with asyncio.timeout(3):
+                        while not turn.pending or turn.serial < index:
+                            self.assertFalse(job.done())
+                            await asyncio.sleep(0.01)
+                    self.assertEqual(events[-1]["tool"], tool)
+                    result = dict(id=2, call=index, receipt="result", ok=True)
+                    if tool == "ax_snapshot":
+                        result["data"] = {"app": "计算器", "controls": [{"id": button, "actions": ["press"]}]}
+                    else:
+                        self.assertEqual(events[-1]["args"]["buttons"], [button])
+                        if index == 3:
+                            result.update(ok=False, error="窗口或控件已变化", execution="not_started")
+                        else:
+                            result.update(detail="按下按钮")
+                    turn.receipt(result)
             await asyncio.wait_for(job, 3)
             self.assertEqual(turn.meta["state"], "completed")
+            self.assertIn("窗口或控件已变化", json.dumps(received[5]["messages"][-1], ensure_ascii=False))
+            self.assertIn("not_started", json.dumps(received[5]["messages"][-1]))
+            self.assertEqual(len(turn.meta["failures"]), 1)
+            self.assertEqual(len(turn.meta["items"]), 4)
             self.assertIn("Mac 回执", json.dumps(received[-1]["messages"], ensure_ascii=False))
             self.assertEqual(turn.meta["items"][0]["state"], "completed")
 
@@ -190,10 +216,67 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         job = asyncio.create_task(turn.ax_snapshot())
         await asyncio.sleep(0)
         turn.receipt(dict(id=3, call=2, receipt="result", ok=False, error="窗口已变化"))
-        await job
-        self.assertEqual(turn.meta["state"], "failed")
-        await turn.open_app("浏览器")
+        result = await job
+        self.assertEqual(result["error"], "窗口已变化")
+        self.assertEqual(result["execution"], "unknown")
+        self.assertTrue(turn.active)
+        self.assertEqual(turn.meta["state"], "recovering")
+        turn.finish_plan(False, "暂时无法读取")
+        self.assertEqual(turn.meta["state"], "wait")
         self.assertEqual(turn.serial, 2)
+
+    async def test_stale_confirmation_can_change_plan_without_replaying_fill(self):
+        events = []
+        board = main.Board(events.append)
+        turn = board.start(request(1, "查询路线"))
+        turn.revise_plan(["ax_set_value", "ax_confirm"], 0)
+        job = asyncio.create_task(turn.ax_set_value("n4_113", "黄山风景区"))
+        await asyncio.sleep(0)
+        turn.receipt(dict(id=1, call=1, receipt="result", ok=True, detail="已填写"))
+        await job
+        job = asyncio.create_task(turn.ax_confirm("n4_113"))
+        await asyncio.sleep(0)
+        error = "没有有效的界面快照，旧控件编号已失效"
+        turn.receipt(dict(id=1, call=2, receipt="result", ok=False, error=error, execution="not_started"))
+        result = await job
+        self.assertEqual(
+            result,
+            dict(ok=False, tool="ax_confirm", call=2, error=error, execution="not_started", pressed=[]),
+        )
+        self.assertEqual(turn.serial, 2)
+        turn.revise_plan([], 0)
+        turn.finish_plan(True, "没有新证据")
+        self.assertTrue(turn.active)
+        turn.revise_plan(["ax_snapshot"], 0)
+        job = asyncio.create_task(turn.ax_snapshot())
+        await asyncio.sleep(0)
+        turn.receipt(dict(id=1, call=3, receipt="result", ok=True, data={"app": "地图"}))
+        self.assertEqual(await job, {"app": "地图"})
+        turn.finish_plan(True, "已核实")
+        self.assertEqual(turn.meta["state"], "completed")
+        self.assertEqual(turn.meta["items"][0]["receipt"], "已填写")
+        self.assertEqual(
+            [e["tool"] for e in events if "tool" in e], ["ax_set_value", "ax_confirm", "ax_snapshot"]
+        )
+        self.assertEqual(board.start(request(2)).read_plan()[0]["failures"], [result])
+
+    async def test_partial_action_recovery_stops_on_takeover(self):
+        board = main.Board(lambda event: None)
+        turn = board.start(request(1))
+        job = asyncio.create_task(turn.ax_press(["8", "9"]))
+        await asyncio.sleep(0)
+        turn.receipt(dict(id=1, call=1, receipt="step", detail="8"))
+        turn.receipt(dict(id=1, call=1, receipt="result", ok=False, error="焦点变化", execution="unknown"))
+        failure = await job
+        self.assertEqual(failure["pressed"], ["8"])
+        self.assertEqual(failure["execution"], "unknown")
+        other = board.start(request(2, "换一个", "APPEND", 1))
+        turn.receipt(dict(id=1, call=1, receipt="result", ok=True))
+        await turn.ax_snapshot()
+        self.assertEqual(turn.serial, 1)
+        self.assertEqual(turn.meta["state"], "interrupted")
+        self.assertEqual(other.read_plan()[0]["failures"], [failure])
+        self.assertEqual(other.read_plan()[0]["steps"], ["8"])
 
     async def test_protocol_wait_ignored_and_cancel(self):
         events, incoming = [], asyncio.Queue()

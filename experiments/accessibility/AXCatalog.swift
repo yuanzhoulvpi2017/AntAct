@@ -445,16 +445,19 @@ final class AXCatalog {
   }
 
   private func resolve(_ id: String, _ action: String) throws -> Element {
-    guard let target, let element = elements[id], element.info.actions.contains(action) else {
-      throw Failure("当前快照不存在该控件或不支持此操作")
+    guard let target else { throw Failure("没有有效的界面快照，旧控件编号已失效") }
+    guard let element = elements[id] else { throw Failure("当前快照中找不到该控件") }
+    guard element.info.actions.contains(action) else {
+      let available = element.info.actions.joined(separator: ", ")
+      throw Failure("控件不支持 " + action + "，可用操作为 " + (available.isEmpty ? "无" : available))
     }
     try check(target)
     let node = element.node
-    guard let role = attr(node, "AXRole") as? String,
-      attr(node, "AXHidden") as? Bool != true,
-      info(node, role: role) == element.info,
-      let owner = attr(node, "AXWindow"), CFEqual(owner, target.window) else {
-      throw Failure("窗口或控件已变化")
+    guard let role = attr(node, "AXRole") as? String else { throw Failure("无法读取原控件") }
+    guard attr(node, "AXHidden") as? Bool != true else { throw Failure("原控件已隐藏") }
+    guard info(node, role: role) == element.info else { throw Failure("控件属性或可用操作已变化") }
+    guard let owner = attr(node, "AXWindow"), CFEqual(owner, target.window) else {
+      throw Failure("无法核实控件仍属于原窗口")
     }
     return element
   }

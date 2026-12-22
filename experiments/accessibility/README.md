@@ -54,6 +54,10 @@ bash set-key.sh
 | `ax_select` | 选中支持写入 AXSelected 的项目。 |
 | `ax_confirm` | 对支持 AXConfirm 的输入控件执行确认。 |
 
+一次工具失败后，当前轮继续运行，浮窗暂时显示「调整中」。B 会收到失败工具、调用号、具体错误、执行状态和本次已按下的按钮。`not_started` 表示操作尚未开始，`unknown` 表示可能已部分生效。Mac 清除失效的控件快照，保留原有的前台应用校验和确认要求。
+
+共享计划保留已完成步骤和 `failures` 历史。B 可以重新观察、用 `revise_plan` 修改剩余步骤，或用 `finish_plan` 说明无法继续的原因。程序不会自动重放动作。失败后需要新的成功回执才能报完成。新指令接手、手动中断、超时和每轮 20 次 Mac 工具调用上限仍然有效。
+
 ### 本机应用启动
 
 `open_app` 在后台通过 Spotlight 的 MDQuery 读取应用索引，同时枚举应用目录作为补充。范围限于 /Applications、/System/Applications 和 ~/Applications，排除嵌套应用包、后台辅助程序和符号链接。支持本地化名称、应用包文件名、显示名及按多词名称生成的简称。例如「VS code」「vscode」「Visual Studio Code」可以匹配同一个应用。无需模拟 ⌘ 空格，也不会打开 Spotlight 窗口。
@@ -75,7 +79,7 @@ B 没有网页或站内搜索工具，也没有拼装 URL 的入口。模型根�
 (cd experiments/accessibility/agent_b && .venv/bin/python -m unittest)
 ```
 
-在 Ubuntu 仓库根目录运行 `bash experiments/accessibility/agent_b/run.sh --smoke` 会调用真实 DeepSeek，连续发送两条 NEW，验证 B 自行关联上一轮、填写城市、选择列表项和读出结果。全部界面和天气数据均为模拟。
+在 Ubuntu 仓库根目录运行 `bash experiments/accessibility/agent_b/run.sh --smoke` 会调用真实 DeepSeek，连续发送两条 NEW，验证 B 能否关联上一轮并填写城市。测试在首次选择时让控件失效，检查 B 能否重新观察、使用新编号并读出结果，且没有重复填写。全部界面和天气数据均为模拟。
 
 在 Mac 上运行前三组本地测试不需要访问桌面。最后的 TestHandoff 经 SSH 调用真实 DeepSeek，模拟 Mac 回执，在 B1 读取窗口时改口，验证 B2 继续前一轮的任务、忽略旧回执、读取界面结果，并检查 B3 的计算器操作。只有追加 `--execute` 才会实际打开计算器、清空当前算式并按下 89×78。
 

@@ -283,7 +283,7 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
     let phases: [String: (String, NSColor)] = [
       "planning": ("规划中", violet), "running": ("执行中", violet), "proposed": ("待确认", amber),
       "completed": ("已完成", teal), "interrupted": ("已中断", amber), "failed": ("失败", red),
-      "pending": ("待执行", dim), "wait": ("未完成", amber)
+      "pending": ("待执行", dim), "wait": ("未完成", amber), "recovering": ("调整中", amber)
     ]
     if tasks.isEmpty { emptyState(right, rightScroll, "checklist", "等待指令") }
     var y: CGFloat = 9
@@ -300,6 +300,9 @@ final class AXPanel: NSObject, NSTextFieldDelegate {
       let goal = label(right, row["text"] as? String ?? "", x, y - 1, badge.frame.minX - x - 6,
                        15, index == 0 ? ink : muted, .semibold, lines: 3)
       y = max(goal.frame.maxY, badge.frame.maxY) + 4
+      if state == "recovering", let reason = row["detail"] as? String {
+        y += label(right, reason, 9, y, col - 26, 12, amber, lines: 2).frame.height + 4
+      }
       if state == "completed", let answer = row["answer"] as? String, !answer.isEmpty {
         y += label(right, answer, 9, y, col - 26, 14, teal, .medium, lines: 5).frame.height + 4
       }

@@ -69,6 +69,12 @@ struct TestAXCatalog {
     precondition(auto(.setValue("n1","北京"), "城市或机场", "AXTextField", "AXSearchField"))
     precondition(!auto(.setValue("n1","北京"), "编辑器", "AXTextField"))
     precondition(!auto(.confirm("n1"), "城市或机场", "AXTextField","AXSearchField"))
+    do {
+      _ = try AXCatalog().describe(.confirm("n4_113"))
+      preconditionFailure("A missing snapshot must never authorize a control")
+    } catch {
+      precondition(error.localizedDescription.contains("快照"))
+    }
     precondition(auto(.select("n1"), "北京市", "AXRow"))
     precondition(auto(.press(["n1"]), "北京市"))
     precondition(!auto(.press(["n2"]), "北京市"))
