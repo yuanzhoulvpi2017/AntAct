@@ -16,6 +16,30 @@ struct TestAXCatalog {
       precondition(decode("open_app", ["name": label]) == nil)
       precondition(decode("ax_press", ["buttons": [label]]) == nil)
     }
+    precondition(decode("open_app", ["name": "VS code."]) == .open("VS code"))
+    let editor = InstalledApp(url: URL(fileURLWithPath: "/Applications/Visual Studio Code.app"),
+                              bundle: "com.microsoft.VSCode", title: "Visual Studio Code", aliases: ["Code"])
+    let xcode = InstalledApp(url: URL(fileURLWithPath: "/Applications/Xcode.app"),
+                             bundle: "com.apple.dt.Xcode", title: "Xcode")
+    let calendar = InstalledApp(url: URL(fileURLWithPath: "/System/Applications/Calendar.app"),
+                                bundle: "com.apple.iCal", title: "日历")
+    let apps = [editor, xcode, calendar]
+    for phrase in ["Visual Studio Code", "VS code", "vscode", "v s code", "VS-Code", "ＶＳ Ｃｏｄｅ"] {
+      precondition(InstalledApp.matches(phrase, in: apps).map(\.url) == [editor.url])
+      precondition(editor.mentioned(in: "打开" + phrase + "。", among: apps))
+    }
+    precondition(InstalledApp.matches("Calendar", in: apps).first?.title == "日历")
+    precondition(InstalledApp.matches("日历", in: apps).first?.url == calendar.url)
+    precondition(!editor.mentioned(in: "打开Xcode", among: apps))
+    precondition(InstalledApp.matches("studio", in: apps).isEmpty)
+    precondition(InstalledApp.suggestions("studio", in: apps) == ["Visual Studio Code"])
+    let duplicate = InstalledApp(url: URL(fileURLWithPath: "/Applications/Virtual Studio Code.app"),
+                                 bundle: "dev.example.editor", title: "Virtual Studio Code")
+    precondition(InstalledApp.matches("vscode", in: apps + [duplicate]).count == 2)
+    precondition(!editor.mentioned(in: "打开vscode", among: apps + [duplicate]))
+    for path in ["/tmp/Demo.app", "/Applications/Demo.app/Contents/Helper.app", "/Applications/.hidden/App.app"] {
+      precondition(!InstalledApp.allowed(URL(fileURLWithPath: path)))
+    }
     let twelve = Array(repeating: "8", count: 12)
     precondition(decode("ax_press", ["buttons": twelve]) == .press(twelve))
     precondition(decode("ax_press", ["buttons": twelve + ["8"]]) == nil)

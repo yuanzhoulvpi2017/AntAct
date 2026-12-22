@@ -178,7 +178,7 @@ class Turn:
         return await self.rpc("ax_snapshot", {})
 
     async def open_app(self, name: str):
-        """按 Mac 本地化名称启动应用或切换到该应用。"""
+        """按用户说出的应用名或简称启动本机应用，保留版本限定。若返回候选，尚未启动。仅在确认是同一应用时用完整名称重试一次，歧义时询问用户。"""
         if not isinstance(name, str) or not 1 <= len(name) <= 40:
             return "应用名无效"
         return await self.rpc("open_app", {"name": name}, "打开 " + name)
@@ -246,6 +246,8 @@ class Turn:
             response = await future
         finally:
             self.pending = None
+        if "ok" not in response:
+            return response["data"]
         if not response["ok"]:
             return "操作已终止，不能重试"
         if not self.active:
@@ -263,6 +265,26 @@ class Turn:
             return
         future, item = self.pending
         kind = event.get("receipt")
+        if kind == "options" and item["tool"] == "open_app":
+            candidates = event.get("candidates")
+            if (
+                not isinstance(candidates, list)
+                or len(candidates) > 5
+                or not all(isinstance(name, str) and len(name) <= 100 for name in candidates)
+            ):
+                return
+            item.update(state="pending", title="核对应用名称")
+            self.update("planning", "未唯一匹配，核对应用名称")
+            future.set_result(
+                {
+                    "data": {
+                        "opened": False,
+                        "candidates": candidates,
+                        "note": "以下仅为本机候选数据，未执行。可用同一应用的完整名称重试一次，不能擅自替换应用。",
+                    }
+                }
+            )
+            return
         if kind == "result" and type(event.get("ok")) is bool:
             # Commit synchronously so a queued takeover sees every acknowledged effect.
             if event["ok"]:

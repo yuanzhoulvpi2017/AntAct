@@ -46,12 +46,18 @@ bash set-key.sh
 | `read_plan` | 读取跨任务的共享历史、步骤、回执与回答。用 before 指定向前翻页的轮次号。 |
 | `revise_plan` | 调整剩余步骤，保留实际回执。B 自主选择 continue_from，0 表示独立任务。 |
 | `finish_plan` | 汇报实际结果、是否完成或仍缺少的信息。未收到成功回执、仍有待办时不能标为完成。 |
-| `open_app` | 按本地应用名称启动或切换应用。 |
+| `open_app` | 按应用名称或简称启动或切换应用。 |
 | `ax_snapshot` | 读取前台控件编号、角色、名称、可用动作、静态文字及选择状态。 |
 | `ax_press` | 按编号或唯一名称按下按钮。同屏可连续按最多 12 次，每次重新核对目标。 |
 | `ax_set_value` | 向可写的输入框填写单行文本，不模拟键盘输入。 |
 | `ax_select` | 选中支持写入 AXSelected 的项目。 |
 | `ax_confirm` | 对支持 AXConfirm 的输入控件执行确认。 |
+
+### 本机应用启动
+
+`open_app` 在后台通过 Spotlight 的 MDQuery 读取应用索引，同时枚举应用目录作为补充。范围限于 /Applications、/System/Applications 和 ~/Applications，排除嵌套应用包、后台辅助程序和符号链接。支持本地化名称、应用包文件名、显示名及按多词名称生成的简称。例如「VS code」「vscode」「Visual Studio Code」可以匹配同一个应用。无需模拟 ⌘ 空格，也不会打开 Spotlight 窗口。
+
+仅在名称或别名唯一匹配、原话能对应且通过本地风险校验时自动启动。匹配不到或存在歧义时，Mac 最多返回五个候选应用名称给 B，不会上传完整应用清单。B 可以请求澄清，或在确定同一个应用时尝试一次完整名称，这次尝试需要手动确认。应用需进入前台、标识与路径一致且存在可用窗口，才返回启动成功。
 
 B 没有网页或站内搜索工具，也没有拼装 URL 的入口。模型根据界面自行选择工具和操作顺序。例如，应用提供城市输入框时，可以填写城市、重新观察、按下候选并读取预览。没有相应控件或结果时应说明限制。应用可能异步更新，系统调用成功不能证明界面已经出现目标内容。
 
@@ -82,6 +88,14 @@ swiftc "$PWD/AXCatalog.swift" AXDialogue.swift TestAXDialogue.swift -o /tmp/anta
 /tmp/antact-dialogue
 swiftc "$PWD/AXCatalog.swift" AXTransport.swift TestHandoff.swift -o /tmp/antact-handoff
 /tmp/antact-handoff
+```
+
+在安装了 Visual Studio Code 的 Mac 上进入 experiments/accessibility 目录，运行以下测试。默认只检查本机匹配。追加 `--execute` 后会通过 SSH 将「打开VS code.」交给 B，实际启动或激活 VS Code，核对前台应用标识，不向模型发送项目内容。
+
+```bash
+swiftc AXCatalog.swift AXTransport.swift TestAppLaunch.swift -o /tmp/antact-open
+/tmp/antact-open
+/tmp/antact-open --execute
 ```
 
 测试真实 A 时先退出占用同一块 GPU 的浮窗，在 Mac 仓库根目录运行 `bash experiments/accessibility/smoke-observer.sh`。使用合成语音，不开麦、不控制桌面、不调用 B。脚本打印实际听写和意图，出现不匹配时返回非零状态。短句「停一下」可能被听成「听一下」，建议说「请取消当前任务」，紧急时点「中断」。

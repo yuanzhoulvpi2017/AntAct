@@ -149,6 +149,30 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(first.task.state, "completed")
         await asyncio.gather(job, return_exceptions=True)
 
+    async def test_open_candidates_are_not_an_execution(self):
+        turn = main.Board(lambda event: None).start(request(1, "打开编辑器"))
+        turn.revise_plan(["open_app"], 0)
+        job = asyncio.create_task(turn.open_app("编辑器"))
+        await asyncio.sleep(0)
+        options = ["Visual Studio Code", "文本编辑"]
+        turn.receipt(dict(id=1, call=1, receipt="options", candidates=options))
+        data = await job
+        self.assertFalse(data["opened"])
+        self.assertEqual(data["candidates"], options)
+        self.assertFalse(turn.observed)
+        turn.finish_plan(True, "错误的成功")
+        self.assertEqual(turn.meta["state"], "planning")
+        retry = asyncio.create_task(turn.open_app(options[0]))
+        await asyncio.sleep(0)
+        turn.receipt(dict(id=1, call=1, receipt="result", ok=True))
+        self.assertFalse(retry.done())
+        turn.receipt(dict(id=1, call=2, receipt="proposed"))
+        self.assertEqual(turn.meta["state"], "proposed")
+        turn.receipt(dict(id=1, call=2, receipt="result", ok=True, detail="已打开 Visual Studio Code"))
+        await retry
+        self.assertEqual(len(turn.meta["items"]), 1)
+        self.assertEqual(turn.meta["items"][0]["state"], "completed")
+
     async def test_wrong_call_confirm_failure_and_duplicate(self):
         events = []
         turn = main.Board(events.append).start(request(3))

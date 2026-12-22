@@ -1,5 +1,129 @@
 import AppKit
 import ApplicationServices
+import CoreServices
+
+/// Resolve only locally installed applications. No user text is evaluated by Spotlight.
+struct InstalledApp {
+  let url: URL
+  let bundle: String
+  let title: String
+  let names: Set<String>
+  let abbreviations: Set<String>
+
+  static func key(_ text: String) -> String {
+    text.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace && $0 != "-" && $0 != "_" }
+  }
+
+  init(url: URL, bundle: String, title: String, aliases: [String] = []) {
+    self.url = url
+    self.bundle = bundle
+    self.title = title
+    let variants = aliases + [title, url.deletingPathExtension().lastPathComponent]
+    names = Set(variants.map(Self.key).filter { !$0.isEmpty })
+    var short = Set<String>()
+    for variant in variants {
+      let words = variant.lowercased().split { !$0.isLetter && !$0.isNumber }
+      guard words.count > 1 else { continue }
+      let initials = String(words.compactMap(\.first))
+      if initials.count >= 3 { short.insert(initials) }
+      // Visual Studio Code → VS Code, Android Studio → A Studio.
+      let mixed = String(initials.dropLast()) + String(words.last!)
+      if mixed.count >= 4 { short.insert(mixed) }
+    }
+    if let last = bundle.split(separator: ".").last {
+      let token = Self.key(String(last))
+      if token.count >= 4 && names.contains(where: { $0.hasSuffix(token) }) {
+        short.insert(token)
+      }
+    }
+    abbreviations = short.subtracting(names)
+  }
+
+  static func matches(_ name: String, in apps: [InstalledApp]) -> [InstalledApp] {
+    let query = key(name)
+    guard !query.isEmpty else { return [] }
+    let exact = apps.filter { $0.names.contains(query) }
+    return exact.isEmpty ? apps.filter { $0.abbreviations.contains(query) } : exact
+  }
+
+  static func suggestions(_ name: String, in apps: [InstalledApp]) -> [String] {
+    let query = key(name)
+    guard query.count >= 2 else { return [] }
+    let matches = apps.filter { app in
+      app.names.contains { $0.contains(query) || (query.contains($0) && $0.count >= 3) }
+    }
+    return Array(Set(matches.map(\.title)).sorted().prefix(5))
+  }
+
+  // A candidate can be selected by its full name even when the user spoke a short name.
+  // Do not authorize a substring of a different product name, e.g. Code in Xcode.
+  func mentioned(in text: String, among apps: [InstalledApp]) -> Bool {
+    let source = text.precomposedStringWithCompatibilityMapping.lowercased()
+    func partOfWord(_ char: Character?) -> Bool {
+      guard let char else { return false }
+      return char.isASCII && (char.isLetter || char.isNumber)
+    }
+    for key in names.union(abbreviations) {
+      let matches = Self.matches(key, in: apps)
+      guard matches.count == 1, matches[0].url == url else { continue }
+      candidate: for start in source.indices where source[start] == key.first {
+        if partOfWord(source[..<start].last) { continue }
+        var suffix = source[start...]
+        for char in key {
+          suffix = suffix.drop(while: { $0.isWhitespace || $0 == "-" || $0 == "_" })
+          guard suffix.first == char else { continue candidate }
+          suffix.removeFirst()
+        }
+        if !partOfWord(suffix.first) { return true }
+      }
+    }
+    return false
+  }
+
+  static let roots = ["/Applications", "/System/Applications", NSHomeDirectory() + "/Applications"]
+
+  static func allowed(_ url: URL) -> Bool {
+    guard url.isFileURL, url.pathExtension == "app",
+          url.standardizedFileURL.path == url.resolvingSymlinksInPath().path,
+          roots.contains(where: { url.standardizedFileURL.path.hasPrefix($0 + "/") }) else { return false }
+    return !url.pathComponents.dropLast().contains { $0.hasPrefix(".") || $0.lowercased().hasSuffix(".app") }
+  }
+
+  static func spotlight() -> [URL] {
+    guard let query = MDQueryCreate(nil, "kMDItemContentType == 'com.apple.application-bundle'" as CFString, nil, nil)
+    else { return [] }
+    MDQuerySetSearchScope(query, roots as CFArray, 0)
+    guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [] }
+    return (0..<MDQueryGetResultCount(query)).compactMap { index in
+      guard let raw = MDQueryGetResultAtIndex(query, index) else { return nil }
+      let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
+      guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String else { return nil }
+      return URL(fileURLWithPath: path)
+    }
+  }
+
+  static func discover() -> [InstalledApp] {
+    var paths = Set(spotlight().map { $0.path })
+    // Keep direct directory enumeration for disabled/stale indexes and newly installed apps.
+    let folders = roots + roots.map { $0 + "/Utilities" }
+    for folder in folders {
+      let entries = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+      for name in entries where name.hasSuffix(".app") { paths.insert(folder + "/" + name) }
+    }
+    return paths.sorted().compactMap { path in
+      let url = URL(fileURLWithPath: path)
+      guard allowed(url), let metadata = Bundle(url: url),
+        metadata.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool != true,
+        metadata.object(forInfoDictionaryKey: "LSUIElement") as? Bool != true,
+        let bundle = metadata.bundleIdentifier, metadata.executableURL != nil else { return nil }
+      let file = url.deletingPathExtension().lastPathComponent
+      let local = AXCatalog.appName(metadata, fallback: file)
+      let title = file != local && file.hasSuffix(" " + local) ? file : local
+      let aliases = ["CFBundleName", "CFBundleDisplayName"].compactMap { metadata.infoDictionary?[$0] as? String }
+      return InstalledApp(url: url, bundle: bundle, title: title, aliases: aliases + [local])
+    }
+  }
+}
 
 /// One proposal belongs to one capture. The caller checks canAutoPerform() after
 /// describe() and obtains confirmation for everything outside the local policy.
@@ -13,10 +137,6 @@ final class AXCatalog {
     init(_ message: String) { errorDescription = message }
   }
 
-  private struct App {
-    let url: URL
-    let bundle: String
-  }
   private struct Window {
     let app: NSRunningApplication
     let root: AXUIElement
@@ -41,7 +161,8 @@ final class AXCatalog {
   private(set) var processID: pid_t?
   private var target: Window?
   private var origin: NSRunningApplication?
-  private var apps: [String: App] = [:]
+  private var apps: [InstalledApp] = []
+  private var chosenApp: InstalledApp?
   private var elements: [String: Element] = [:]
   private var revision = 0
   private var proposed: Plan?
@@ -63,7 +184,10 @@ final class AXCatalog {
   static func decode(_ tool: String, _ args: [String: Any]) throws -> Plan {
     switch tool {
     case "open_app":
-      if let name = args["name"] as? String, validName(name) { return .open(name) }
+      if let raw = args["name"] as? String {
+        let name = raw.trimmingCharacters(in: CharacterSet(charactersIn: " .。"))
+        if validName(name) { return .open(name) }
+      }
     case "ax_press":
       if let buttons = args["buttons"] as? [String], (1...12).contains(buttons.count),
          buttons.allSatisfy(validName) { return .press(buttons) }
@@ -80,12 +204,12 @@ final class AXCatalog {
     throw Failure("无效的工具或参数")
   }
 
-  private func defaultBrowser() -> App? {
+  private func defaultBrowser() -> InstalledApp? {
     guard let probe = URL(string: "https://example.org/"),
       let url = NSWorkspace.shared.urlForApplication(toOpen: probe),
       url.isFileURL, url.pathExtension == "app",
       let id = Bundle(url: url)?.bundleIdentifier else { return nil }
-    return App(url: url, bundle: id)
+    return InstalledApp(url: url, bundle: id, title: "浏览器")
   }
 
   static func unique<T>(_ items: [(String, T)]) -> [String: T] {
@@ -94,7 +218,7 @@ final class AXCatalog {
 
   // Unbundled Swift executables often default to English even on a Chinese Mac.
   // Request the user's preferred languages explicitly for each app's InfoPlist.
-  static func appName(_ bundle: Bundle, fallback: String) -> String {
+  nonisolated static func appName(_ bundle: Bundle, fallback: String) -> String {
     if #available(macOS 15.4, *) {
       let languages = Locale.preferredLanguages.map { Locale.Language(identifier: $0) }
       for key in ["CFBundleDisplayName", "CFBundleName"] {
@@ -106,37 +230,16 @@ final class AXCatalog {
     return fallback.hasSuffix(".app") ? String(fallback.dropLast(4)) : fallback
   }
 
-  private func installed() -> [String: App] {
-    let roots = ["/System/Applications", "/System/Applications/Utilities", "/Applications",
-                 "/Applications/Utilities"]
-    var items: [(String, App)] = []
-    // Do not enumerate CoreServices helpers. Only include already-running GUI applications there.
-    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
-      guard let url = app.bundleURL,
-        url.deletingLastPathComponent().path == "/System/Library/CoreServices",
-        let name = app.localizedName, Self.validName(name), let bundle = app.bundleIdentifier
-      else { continue }
-      items.append((name, App(url: url, bundle: bundle)))
-    }
-    let deadline = ProcessInfo.processInfo.systemUptime + 1
-    for path in roots {
-      let folder = URL(fileURLWithPath: path, isDirectory: true)
-      let urls = try? FileManager.default.contentsOfDirectory(
-        at: folder, includingPropertiesForKeys: [.localizedNameKey, .isSymbolicLinkKey],
-        options: [.skipsHiddenFiles])
-      for url in (urls ?? []).prefix(300) where url.pathExtension == "app" {
-        if ProcessInfo.processInfo.systemUptime > deadline || items.count >= 160 { break }
-        guard let info = try? url.resourceValues(forKeys: [.localizedNameKey, .isSymbolicLinkKey]),
-          info.isSymbolicLink == false, let metadata = Bundle(url: url),
-          metadata.object(forInfoDictionaryKey: "LSBackgroundOnly") as? Bool != true,
-          metadata.object(forInfoDictionaryKey: "LSUIElement") as? Bool != true,
-          let bundle = metadata.bundleIdentifier else { continue }
-        let name = info.localizedName ?? FileManager.default.displayName(atPath: url.path)
-        let label = Self.appName(metadata, fallback: name)
-        if Self.validName(label) { items.append((label, App(url: url, bundle: bundle))) }
-      }
-    }
-    return Self.unique(items)
+  private func matches(_ name: String) -> [InstalledApp] {
+    if name == "浏览器" { return defaultBrowser().map { [$0] } ?? [] }
+    return InstalledApp.matches(name, in: apps)
+  }
+
+  func alternatives(for name: String) -> [String]? {
+    let found = matches(name)
+    if found.count == 1 { return nil }
+    if found.isEmpty { return InstalledApp.suggestions(name, in: apps) }
+    return Array(Set(found.map(\.title)).sorted().prefix(5))
   }
 
   private func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -215,7 +318,9 @@ final class AXCatalog {
     automatic = false
     guard proposed == plan, !shouldStop() else { return false }
     if case .open = plan {
-      automatic = Self.lowRisk(plan, text: userText)
+      guard let app = chosenApp, !Self.sensitive(app.title), !Self.sensitive(app.bundle) else { return false }
+      automatic = app.title == "浏览器" ? Self.lowRisk(plan, text: userText)
+        : app.mentioned(in: userText, among: apps)
     } else {
       guard let target, (try? check(target)) != nil,
         attr(target.window, kAXModalAttribute) as? Bool != true,
@@ -313,11 +418,12 @@ final class AXCatalog {
     return ["app": window.app.localizedName ?? "", "controls": rows, "truncated": truncated]
   }
 
-  func capture(includeApps: Bool = true, expectedPID: pid_t? = nil) throws -> [String: Any] {
+  func capture(includeApps: Bool = true, expectedPID: pid_t? = nil, inventory: [InstalledApp]? = nil) throws -> [String: Any] {
     revision += 1
     proposed = nil
     elements.removeAll()
     apps.removeAll()
+    chosenApp = nil
     guard AXIsProcessTrusted() else { throw Failure("请先授予辅助功能权限") }
     guard !shouldStop() else { throw Failure("已停止") }
     origin = NSWorkspace.shared.frontmostApplication
@@ -325,9 +431,14 @@ final class AXCatalog {
     if let expectedPID, expectedPID != processID { throw Failure("前台应用已变化，已停止读取") }
     target = origin.flatMap(front)
     if includeApps {
-      apps = installed()
-      apps["浏览器"] = defaultBrowser()
-      return ["apps": apps.keys.sorted()]
+      apps = inventory ?? InstalledApp.discover()
+      for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+        guard let url = app.bundleURL,
+          url.deletingLastPathComponent().path == "/System/Library/CoreServices",
+          let name = app.localizedName, Self.validName(name), let bundle = app.bundleIdentifier else { continue }
+        apps.append(InstalledApp(url: url, bundle: bundle, title: name))
+      }
+      return ["apps": apps.map(\.title).sorted()]
     }
     guard let target else { throw Failure("没有可读取的前台窗口") }
     return try scan(target)
@@ -358,8 +469,11 @@ final class AXCatalog {
     }
     switch plan {
     case .open(let name):
-      guard apps[name] != nil else { throw Failure("应用未安装或名称不唯一") }
-      message = "打开「" + name + "」"
+      let found = matches(name)
+      guard let app = found.first else { throw Failure("未找到本机应用「" + name + "」") }
+      guard found.count == 1 else { throw Failure("存在多个匹配应用，请指定完整名称") }
+      chosenApp = app
+      message = "打开「" + app.title + "」"
     case .press(let ids):
       guard (1...12).contains(ids.count) else { throw Failure("按钮数量无效") }
       message = "按下 " + (try ids.map { try label($0, "press") }).joined(separator: " → ")
@@ -391,7 +505,8 @@ final class AXCatalog {
         NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.processIdentifier
       else { throw Failure("前台应用已变化，请重新发出指令") }
       if let target { try check(target) }
-      guard let app = apps[name], Bundle(url: app.url)?.bundleIdentifier == app.bundle,
+      guard let app = chosenApp, app.url.standardizedFileURL.path == app.url.resolvingSymlinksInPath().path,
+        Bundle(url: app.url)?.bundleIdentifier == app.bundle,
         try app.url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false
       else { throw Failure("应用已变化") }
       if name == "浏览器", defaultBrowser()?.url != app.url { throw Failure("默认浏览器已变化") }
@@ -407,7 +522,7 @@ final class AXCatalog {
           active.bundleURL?.standardizedFileURL.path == app.url.standardizedFileURL.path,
           front(active) != nil {
           processID = active.processIdentifier
-          return "已打开「" + name + "」"
+          return "已打开「" + app.title + "」"
         }
       }
       throw Failure("未检测到应用的前台窗口")

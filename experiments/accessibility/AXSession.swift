@@ -15,6 +15,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
   private var revision: Int { dialogue.revision }
   private var active = false, lastCall = 0
   private var snapshot: AXCatalog?
+  private var resolvingAlternative = false
   private var observedPID: pid_t?
   private var proposal: (Int, Int, AXCatalog, AXCatalog.Plan, String)?
   private var tasks: [[String: Any]] = []
@@ -65,6 +66,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
     proposal = nil
     snapshot = nil
     observedPID = nil
+    resolvingAlternative = false
     pendingScene = nil
     active = false
     lastCall = 0
@@ -265,6 +267,19 @@ final class AXSession: NSObject, NSApplicationDelegate {
     lastCall = call
     try? records?.log("tool", event)
     watchdog()
+    if tool == "open_app" {
+      Task {
+        let inventory = await Task.detached(priority: .userInitiated) { InstalledApp.discover() }.value
+        guard active, id == revision, call == lastCall else { return }
+        handleTool(tool, args, id, call, inventory: inventory)
+      }
+    } else {
+      handleTool(tool, args, id, call)
+    }
+  }
+
+  private func handleTool(_ tool: String, _ args: [String: Any], _ id: Int, _ call: Int,
+                          inventory: [InstalledApp]? = nil) {
     do {
       if tool == "ax_snapshot" {
         let catalog = AXCatalog()
@@ -277,7 +292,17 @@ final class AXSession: NSObject, NSApplicationDelegate {
       let plan = try AXCatalog.decode(tool, args)
       let catalog = snapshot ?? AXCatalog()
       snapshot = nil
-      if case .open = plan { _ = try catalog.capture() }
+      var needsApproval = false
+      if case .open(let name) = plan {
+        _ = try catalog.capture(inventory: inventory)
+        if let options = catalog.alternatives(for: name), !resolvingAlternative {
+          resolvingAlternative = true
+          try receipt("options", ["candidates": options])
+          return
+        }
+        needsApproval = resolvingAlternative
+        resolvingAlternative = false
+      }
       catalog.userText = dialogue.goal
       catalog.shouldStop = { [weak self] in
         self?.active != true || self?.revision != id || self?.lastCall != call
@@ -291,7 +316,7 @@ final class AXSession: NSObject, NSApplicationDelegate {
       }
       let description = try catalog.describe(plan)
       proposal = (id, call, catalog, plan, description)
-      if catalog.canAutoPerform(plan) { execute(automatic: true) }
+      if !needsApproval && catalog.canAutoPerform(plan) { execute(automatic: true) }
       else {
         plannerDeadline?.cancel()
         try receipt("proposed", ["detail": description])
