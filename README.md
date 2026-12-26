@@ -6,7 +6,7 @@
 >
 > 不用等到句号。
 
-本分支优先验证 [AntAct Voice](experiments/flash_voice/README.md) 的持续语音对话。Mac 提供增量字幕和本机听写，Ubuntu 上同一个 AgentScope 助手使用 DeepSeek Flash 流式回答，支持暂停、继续和改口。默认不开麦，不操作电脑。
+本分支提供 [AntAct Voice](experiments/flash_voice/README.md) 的持续对话和浏览器操作。Mac 负责本机听写与增量字幕，默认不开麦。Ubuntu 上同一个 AgentScope 助手使用 DeepSeek Flash 流式回答，支持暂停、继续和改口。助手可以调用计算器、时钟和 Playwright，在 Mac 上使用独立的 Chrome 窗口。
 
 ```bash
 bash experiments/flash_voice/run.sh
@@ -22,7 +22,7 @@ bash experiments/flash_voice/run.sh
 
 **AntAct 研究的是，指令尚未完整时，哪些动作已经可以开始，哪些必须等，以及新信息到来后如何只撤掉失效的部分。**
 
-早期研究包含 [vLLM 原生 StreamingInput 实验](experiments/streaming_input/README.md)，用于验证多模态输入与文本输出能否重叠。下面的时间线是目标体验，尚无完整的浏览器执行版本或端到端实测成绩。
+早期研究包含 [vLLM 原生 StreamingInput 实验](experiments/streaming_input/README.md)，用于验证多模态输入与文本输出能否重叠。下面的时间线是早期目标。当前 AntAct Voice 只在本机听写定稿后提交语音请求。
 
 ## 第一个场景
 

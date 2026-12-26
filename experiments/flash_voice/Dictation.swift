@@ -5,7 +5,7 @@ import Speech
 struct FinalQueue {
   private var issued = 0
   private var next = 1
-  private var buffer = [Int: (String, Data)]()
+  private var buffer = [Int: String]()
   mutating func start() -> Int {
     issued += 1
     return issued
@@ -14,13 +14,13 @@ struct FinalQueue {
     buffer.removeAll()
     next = issued + 1
   }
-  mutating func finish(_ id: Int, text: String, audio: Data) -> [(String, Data)] {
+  mutating func finish(_ id: Int, text: String) -> [String] {
     guard id >= next, id <= issued else { return [] }
-    buffer[id] = (text, audio)
-    var ready = [(String, Data)]()
+    buffer[id] = text
+    var ready = [String]()
     while let item = buffer.removeValue(forKey: next) {
       next += 1
-      if !item.0.isEmpty || !item.1.isEmpty { ready.append(item) }
+      if !item.isEmpty { ready.append(item) }
     }
     return ready
   }
@@ -31,8 +31,6 @@ struct FinalQueue {
     let request = SFSpeechAudioBufferRecognitionRequest()
     var task: SFSpeechRecognitionTask?
     var timeout: Task<Void, Never>?
-    var audio = Data()
-    var overLimit = false
     var ended = false
     var early: String?
     var failed = false
@@ -45,9 +43,8 @@ struct FinalQueue {
   private var generation = 0
   private(set) var active = false
   private(set) var starting = false
-  var review = false
   var draft: (String) -> Void = { _ in }
-  var final: (String, Data) -> Void = { _, _ in }
+  var final: (String) -> Void = { _ in }
   var status: (String) -> Void = { _ in }
   var level: (Double) -> Void = { _ in }
 
@@ -121,7 +118,7 @@ struct FinalQueue {
         } else if error != nil {
           p.failed = true
           if p.ended { self.commit(id, "") }
-          if !self.review { self.status("未听清，可继续说") }
+          self.status("未听清，可继续说")
         } else if id == self.current && !text.isEmpty {
           self.draft(text)
         }
@@ -133,14 +130,6 @@ struct FinalQueue {
     if p.early != nil && voiced {
       // Never silently submit a clipped prefix.
       p.early = ""
-    }
-    if review && !p.overLimit {
-      if p.audio.count + data.count <= 960000 {
-        p.audio.append(data)
-      } else {
-        p.audio.removeAll()
-        p.overLimit = true
-      }
     }
     if p.failed || p.early != nil { return }
     let count = AVAudioFrameCount(data.count / 2)
@@ -166,7 +155,7 @@ struct FinalQueue {
     }
     if let early = p.early {
       commit(id, early)
-      if early.isEmpty && p.audio.isEmpty { status("本机听写提前结束，本句未提交") }
+      if early.isEmpty { status("本机听写提前结束，本句未提交") }
       return
     }
     p.request.endAudio()
@@ -174,7 +163,7 @@ struct FinalQueue {
       try? await Task.sleep(for: .seconds(4))
       guard !Task.isCancelled else { return }
       self?.commit(id, "")
-      if self?.review == false { self?.status("听写超时，本句未提交") }
+      self?.status("听写超时，本句未提交")
     }
   }
   private func commit(_ id: Int, _ text: String) {
@@ -185,11 +174,8 @@ struct FinalQueue {
       current = nil
       draft("")
     }
-    if p.overLimit { status("长句沿用本机听写") }
-    for (value, audio) in queue.finish(
-      id, text: text.trimmingCharacters(in: .whitespacesAndNewlines), audio: p.audio)
-    {
-      final(value, audio)
+    for value in queue.finish(id, text: text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+      final(value)
     }
   }
 }

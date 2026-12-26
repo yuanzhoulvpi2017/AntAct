@@ -1,13 +1,10 @@
-"""Online checks use only fixed text and a synthetic audio sample."""
+"""Online checks use only fixed text and synthetic browser fixtures."""
 
 import asyncio
-import base64
 import logging
 import time
-import wave
-from pathlib import Path
 
-from backend import Conversation, classify, make_model, recognize
+from backend import Conversation, classify, make_model
 
 CASES = [
     ("嗯，yes yes", "keep"),
@@ -49,12 +46,6 @@ async def main():
         return "".join(e.get("delta", "") for e in events if e["seq"] == seq)
 
     try:
-        if Path("sample.wav").exists():
-            with wave.open("sample.wav") as wav:
-                start = time.monotonic()
-                text = await recognize(base64.b64encode(wav.readframes(wav.getnframes())).decode())
-                print("ASR", text, round(time.monotonic() - start, 2))
-                assert "杭州" in text
         good = await asyncio.gather(*(check(*c) for c in CASES))
         await say(1, "请记住我的行程代号是白鹭，目的地北京。请详细介绍当地十处景点，至少三百字。")
         async with asyncio.timeout(25):

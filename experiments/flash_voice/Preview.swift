@@ -7,6 +7,7 @@ import SwiftUI
   async
 {
   let output = ProcessInfo.processInfo.environment["ANTACT_PREVIEW"]
+  precondition(Connection().browserPrepared)
   func render(_ name: String) async {
     precondition(!panel.isVisible)
     for _ in 0..<3 {
@@ -83,6 +84,18 @@ import SwiftUI
   await render("long-input")
   session.draft = ""
   session.input = ""
+  session.request("say", "发送测试消息")
+  session.receive(["seq": 6, "kind": "new", "text": "发送测试消息"])
+  session.receive(["seq": 6, "tool": "点击控件"])
+  precondition(session.status == "点击控件")
+  let confirmation: Packet = ["seq": 6, "approval": "发送消息 · travel.example", "id": 77]
+  session.receive(confirmation)
+  session.decide(76, allow: true)
+  precondition(session.status == "待确认")
+  await render("approval")
+  session.cancel()
+  session.receive(confirmation)
+  precondition(session.dialogue.approval == nil && session.dialogue.operation == nil)
   session.link = .offline
   await render("offline")
   print(

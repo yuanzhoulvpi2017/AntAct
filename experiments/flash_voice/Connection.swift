@@ -2,7 +2,7 @@ import Foundation
 
 typealias Packet = [String: Any]
 
-@MainActor final class Connection {
+@MainActor private final class JSONPipe {
   private let writer = DispatchQueue(label: "antact.voice.send")
   private var process: Process?
   private var input: FileHandle?
@@ -10,25 +10,24 @@ typealias Packet = [String: Any]
   var receive: (Packet) -> Void = { _ in }
   var disconnected: () -> Void = {}
 
-  func close() {
+  var running: Bool { process?.isRunning == true }
+
+  func close(graceful: Bool = false) {
     epoch += 1
     if let input { writer.async { try? input.close() } }
     input = nil
-    if let process, process.isRunning { process.terminate() }
+    if !graceful, let process, process.isRunning { process.terminate() }
     process = nil
   }
 
-  func open() {
+  func open(_ executable: URL, _ arguments: [String]) {
     close()
     let id = epoch
     let child = Process()
     let stdin = Pipe()
     let stdout = Pipe()
-    child.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-    child.arguments = [
-      "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o",
-      "ServerAliveCountMax=2", "ubuntu", "cd ~/project/AntAct-flash && exec bash worker.sh",
-    ]
+    child.executableURL = executable
+    child.arguments = arguments
     child.standardInput = stdin
     child.standardOutput = stdout
     child.standardError = FileHandle.nullDevice
@@ -76,6 +75,147 @@ typealias Packet = [String: Any]
           self.disconnected()
         }
       }
+    }
+  }
+}
+
+/// SSH carries model events and tool receipts. Chrome is a separate, local
+/// child process. Neither side gets an arbitrary executable or script parameter.
+@MainActor final class Connection {
+  private let ssh = JSONPipe()
+  private let chrome = JSONPipe()
+  private var active: Int?
+  private var floor = 0
+  private var pending: Int?
+  private var awaitingApproval = false
+  private let driver: URL
+  private let python: URL
+  var receive: (Packet) -> Void = { _ in }
+  var disconnected: () -> Void = {}
+
+  init(fixture: Bool = false) {
+    let root = Bundle.main.bundleURL.deletingLastPathComponent()
+    let bin = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+      .deletingLastPathComponent()
+    let folder = Bundle.main.bundleURL.pathExtension == "app" ? root : bin
+    python = folder.appendingPathComponent("browser/bin/python")
+    driver =
+      fixture
+      ? folder.appendingPathComponent("fixture.py")
+      : (Bundle.main.resourceURL ?? folder).appendingPathComponent("driver.py")
+    ssh.receive = { [weak self] in self?.serverEvent($0) }
+    ssh.disconnected = { [weak self] in
+      self?.close()
+      self?.disconnected()
+    }
+    chrome.receive = { [weak self] in self?.browserEvent($0) }
+    chrome.disconnected = { [weak self] in
+      guard let self, let seq = self.active, let id = self.pending else { return }
+      self.browserEvent([
+        "seq": seq, "id": id, "op": "tool_result",
+        "result": ["ok": false, "error": "Mac 浏览器进程已退出"],
+      ])
+    }
+  }
+
+  var browserPrepared: Bool {
+    FileManager.default.isExecutableFile(atPath: python.path)
+      && FileManager.default.isReadableFile(atPath: driver.path)
+  }
+
+  func open() {
+    close()
+    floor = 0
+    ssh.open(
+      URL(fileURLWithPath: "/usr/bin/ssh"),
+      [
+        "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o",
+        "ServerAliveCountMax=2", "ubuntu", "cd ~/project/AntAct-flash && exec bash worker.sh",
+      ])
+    ssh.send(["op": "hello", "browser": browserPrepared])
+  }
+
+  private func abort() {
+    if let seq = active, let id = pending {
+      chrome.send(["seq": seq, "id": id, "op": "abort"])
+    }
+    pending = nil
+    awaitingApproval = false
+  }
+
+  func close() {
+    abort()
+    active = nil
+    chrome.close(graceful: true)
+    ssh.close()
+  }
+
+  func send(_ msg: Packet) {
+    if let op = msg["op"] as? String, op == "pause" || op == "cancel", let seq = msg["seq"] as? Int
+    {
+      floor = seq
+      abort()
+      active = nil
+    }
+    ssh.send(msg)
+  }
+
+  func decide(_ id: Int, allow: Bool) {
+    guard let seq = active, id == pending, awaitingApproval else { return }
+    awaitingApproval = false
+    chrome.send(["op": "decision", "seq": seq, "id": id, "allow": allow])
+  }
+
+  private func serverEvent(_ msg: Packet) {
+    guard let seq = msg["seq"] as? Int else {
+      receive(msg)
+      return
+    }
+    guard seq >= floor else { return }
+    if let kind = msg["kind"] as? String,
+      ["new", "edit", "resume", "pause", "cancel"].contains(kind)
+    {
+      abort()
+      floor = seq
+      active = ["new", "edit", "resume"].contains(kind) ? seq : nil
+    }
+    if let call = msg["browser"] as? Packet, let id = call["id"] as? Int {
+      guard seq == active, pending == nil else { return }
+      pending = id
+      receive(["seq": seq, "tool": msg["tool"] as? String ?? "浏览网页"])
+      if !chrome.running { chrome.open(python, ["-I", "-u", driver.path]) }
+      guard pending == id else { return }
+      chrome.send([
+        "op": "run", "seq": seq, "id": id, "name": call["name"] as? String ?? "",
+        "args": call["args"] as? Packet ?? [:],
+      ])
+      return
+    }
+    if let id = msg["abort"] as? Int {
+      if seq == active && id == pending {
+        abort()
+        receive(["seq": seq, "toolFinished": true])
+      }
+      return
+    }
+    if seq == active && (msg["done"] != nil || msg["error"] != nil) {
+      abort()
+      active = nil
+    }
+    receive(msg)
+  }
+
+  private func browserEvent(_ msg: Packet) {
+    guard let seq = msg["seq"] as? Int, let id = msg["id"] as? Int, seq == active, id == pending
+    else { return }
+    if let prompt = msg["approval"] as? String {
+      awaitingApproval = true
+      receive(["seq": seq, "approval": prompt, "id": id])
+    } else if let result = msg["result"] as? Packet {
+      pending = nil
+      awaitingApproval = false
+      receive(["seq": seq, "toolFinished": true, "ok": result["ok"] as? Bool ?? false])
+      ssh.send(["op": "tool_result", "seq": seq, "id": id, "result": result])
     }
   }
 }

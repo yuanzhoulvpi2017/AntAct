@@ -33,7 +33,6 @@ import SwiftUI
   enum Link { case connecting, online, offline }
   @Published var link: Link = .connecting
   @Published var dialogue = Dialogue()
-  @Published var review = false
   @Published var listening = false
   @Published var micStarting = false
   @Published var draft = ""
@@ -61,6 +60,8 @@ import SwiftUI
   var status: String {
     if link == .connecting { return "连接中" }
     if !connected { return "已断开" }
+    if dialogue.approval != nil { return "待确认" }
+    if let operation = dialogue.operation { return operation }
     if let pending = dialogue.pendingStatus { return pending }
     if dialogue.paused { return "已暂停" }
     if dialogue.active != nil { return dialogue.answering ? "正在回答" : "思考中" }
@@ -84,7 +85,7 @@ import SwiftUI
       if !value.isEmpty { self.inform(value) }
     }
     voice.draft = { [weak self] in self?.draft = $0 }
-    voice.final = { [weak self] value, audio in self?.request("say", value, audio, spoken: true) }
+    voice.final = { [weak self] value in self?.request("say", value, spoken: true) }
     connection.receive = { [weak self] in self?.receive($0) }
     connection.disconnected = { [weak self] in self?.offline() }
   }
@@ -120,10 +121,10 @@ import SwiftUI
   }
 
   func request(
-    _ op: String, _ value: String = "", _ audio: Data = Data(), spoken isSpeech: Bool = false
+    _ op: String, _ value: String = "", spoken isSpeech: Bool = false
   ) {
     guard connected else { return }
-    var request = dialogue.request(op, text: value, audio: audio, spoken: isSpeech)
+    var request = dialogue.request(op, text: value, spoken: isSpeech)
     if isSpeech { spoken[dialogue.seq] = value }
     if op == "pause" || op == "cancel" { spoken.removeAll() }
     request["reading"] = speaker.isSpeaking
@@ -193,7 +194,6 @@ import SwiftUI
       voice.stop()
       return
     }
-    voice.review = review
     notice = nil
     Task { [weak self] in
       guard let self, self.connected else { return }
@@ -219,6 +219,12 @@ import SwiftUI
     voice.discard()
     stopSpeaking()
     request("cancel")
+  }
+
+  func decide(_ id: Int, allow: Bool) {
+    guard dialogue.approval?.id == id else { return }
+    dialogue.dismissApproval()
+    connection.decide(id, allow: allow)
   }
 
   var typedText: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -260,7 +266,7 @@ final class VoicePanel: NSPanel {
 }
 
 @main @MainActor final class VoiceApp: NSObject, NSApplicationDelegate {
-  static let compact = NSSize(width: 548, height: 308)
+  static let compact = NSSize(width: 548, height: 230)
   static let tall: CGFloat = 514
   let session = VoiceSession(
     defaults: CommandLine.arguments.contains("--check-panel") ? nil : .standard)

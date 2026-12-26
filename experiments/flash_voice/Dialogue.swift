@@ -10,6 +10,12 @@ struct Turn: Identifiable, Equatable {
 }
 
 struct Dialogue {
+  struct Approval {
+    let id: Int
+    let prompt: String
+  }
+  private(set) var approval: Approval?
+  private(set) var operation: String?
   private(set) var turns: [Turn] = []
   private(set) var paused = false
   private(set) var active: Int?
@@ -23,7 +29,7 @@ struct Dialogue {
     active != nil && turns.last(where: { $0.id == active })?.answer.isEmpty == false
   }
 
-  mutating func request(_ op: String, text: String = "", audio: Data = Data(), spoken: Bool = false)
+  mutating func request(_ op: String, text: String = "", spoken: Bool = false)
     -> Packet
   {
     seq += 1
@@ -32,19 +38,19 @@ struct Dialogue {
       invalidate(before: seq)
       paused = op == "pause"
     } else {
-      waiting[seq] = audio.isEmpty ? "正在理解" : "正在复核"
+      waiting[seq] = "正在理解"
       // Immediately echo typed text. For speech, leave tentative input in the
       // composer until the router distinguishes speech from backchannels.
       if op == "say" && !spoken && !text.isEmpty {
         turns.append(Turn(id: seq, question: text, pending: true))
       }
     }
-    var packet: Packet = ["op": op, "text": text, "seq": seq]
-    if !audio.isEmpty { packet["audio"] = audio.base64EncodedString() }
-    return packet
+    return ["op": op, "text": text, "seq": seq]
   }
 
   private mutating func invalidate(before id: Int) {
+    operation = nil
+    approval = nil
     floor = id
     active = nil
     waiting = waiting.filter { $0.key >= id }
@@ -54,10 +60,16 @@ struct Dialogue {
   // Preserve what the user can read or copy while the connection is down.
   // Pending questions must not look as if they are still being processed.
   mutating func disconnect() {
+    operation = nil
+    approval = nil
     active = nil
     waiting.removeAll()
     paused = false
     for index in turns.indices where turns[index].pending { turns[index].pending = false }
+  }
+
+  mutating func dismissApproval() {
+    approval = nil
   }
 
   mutating func receive(_ msg: Packet) {
@@ -66,6 +78,8 @@ struct Dialogue {
       waiting.removeValue(forKey: id)
       if let index = turns.firstIndex(where: { $0.id == id }) { turns[index].pending = false }
       if id == active {
+        approval = nil
+        operation = nil
         active = nil
         paused = true
       }
@@ -92,6 +106,14 @@ struct Dialogue {
       default: break
       }
     } else if id == active {
+      if let name = msg["tool"] as? String { operation = name }
+      if let value = msg["approval"] as? String, let call = msg["id"] as? Int {
+        approval = Approval(id: call, prompt: value)
+      }
+      if msg["toolFinished"] != nil || msg["delta"] != nil || msg["done"] != nil {
+        operation = nil
+        approval = nil
+      }
       if let delta = msg["delta"] as? String, let index = turns.lastIndex(where: { $0.id == id }) {
         turns[index].answer += delta
       }

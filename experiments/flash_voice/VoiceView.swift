@@ -86,14 +86,23 @@ struct VoiceView: View {
       } else {
         ConversationView(dialogue: session.dialogue, ink: ink)
       }
-      if session.link == .offline && !session.dialogue.turns.isEmpty {
+      if let approval = session.dialogue.approval {
+        HStack(spacing: 10) {
+          Text(verbatim: approval.prompt).lineLimit(2).font(.system(size: 13, weight: .medium))
+            .frame(maxWidth: .infinity, alignment: .leading).help(approval.prompt)
+          Button("拒绝") { session.decide(approval.id, allow: false) }
+          Button("确认执行") { session.decide(approval.id, allow: true) }.buttonStyle(
+            .borderedProminent)
+        }
+        .padding(.horizontal, 18).padding(.bottom, 8)
+      } else if session.link == .offline && !session.dialogue.turns.isEmpty {
         info("连接中断，重连会开始新对话", symbol: "wifi.slash")
       } else if let error = session.dialogue.lastError {
         info(error, symbol: "exclamationmark.circle")
       } else if let notice = session.notice {
         info(notice, symbol: "info.circle")
       }
-      composer.padding(.horizontal, 13).padding(.bottom, 13)
+      composer.padding(.horizontal, 13).padding(.bottom, 10)
     }
     .font(.system(size: 14))
     .foregroundStyle(ink.primary)
@@ -156,7 +165,7 @@ struct VoiceView: View {
       tool(
         session.reading ? "speaker.wave.2" : "speaker.slash", session.reading ? "关闭朗读" : "开启朗读",
         highlighted: session.reading, action: session.toggleRead)
-      tool("slider.horizontal.3", "设置", highlighted: session.review || preferences) {
+      tool("slider.horizontal.3", "设置", highlighted: preferences) {
         preferences.toggle()
       }
       .popover(isPresented: $preferences, arrowEdge: .bottom) { settings }
@@ -166,7 +175,7 @@ struct VoiceView: View {
         session.expanded ? "收起对话" : "展开对话", action: session.toggleSize)
       divider
       tool("xmark", "结束对话并退出") { NSApp.terminate(nil) }
-    }.padding(.leading, 18).padding(.trailing, 13).frame(height: 52)
+    }.padding(.leading, 18).padding(.trailing, 13).frame(height: 44)
   }
 
   private var settings: some View {
@@ -178,10 +187,6 @@ struct VoiceView: View {
       Picker("配色", selection: $session.accent) {
         ForEach(VoiceSession.Accent.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }.pickerStyle(.segmented)
-      Divider()
-      Toggle("千问复核", isOn: $session.review).disabled(session.listening)
-      Text(session.listening ? "请先关闭麦克风再切换识别方式。" : "默认使用 Mac 听写。开启后，每句音频会发到你的 Ubuntu 复核。")
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       Divider()
       Toggle(
         "朗读回答",
@@ -251,7 +256,7 @@ struct VoiceView: View {
         .help(reconnect ? "重新连接" : "发送").accessibilityLabel(reconnect ? "重新连接" : "发送")
       }
     }
-    .padding(8)
+    .padding(6)
     .background(ink.field, in: RoundedRectangle(cornerRadius: 17))
     .overlay {
       RoundedRectangle(cornerRadius: 17).strokeBorder(
@@ -285,7 +290,7 @@ private struct Welcome: View {
   let offline: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
-    VStack(spacing: 10) {
+    VStack(spacing: 6) {
       Canvas { context, size in
         let center = size.width / 2
         let middle = size.height / 2
@@ -297,13 +302,13 @@ private struct Welcome: View {
             * exp(-pow((p + 14) / 3, 2))
           let ripple = 0.72 + 0.28 * cos(p * 1.68)
           let voice = listening && !reduceMotion ? meter.levels[abs(index) % meter.levels.count] : 0
-          let h = min(size.height, 2.4 + (42 + voice * 25) * peak * ripple)
+          let h = min(size.height, 2.4 + (33 + voice * 15) * peak * ripple)
           let rect = CGRect(x: x - 1.3, y: middle - h / 2, width: 2.6, height: h)
           let color = (ink.dark ? ink.accent : ink.solid).opacity(
             (1 - pow(abs(p / 26), 1.4)) * (offline ? 0.3 : 0.92))
           context.fill(Path(roundedRect: rect, cornerRadius: 1.3), with: .color(color))
         }
-      }.frame(width: 240, height: 52).accessibilityHidden(true)
+      }.frame(width: 240, height: 38).accessibilityHidden(true)
       Text(offline ? "等待重新连接" : (listening ? "正在听你说" : "想聊点什么？"))
         .font(.system(size: 17, weight: .semibold))
       Text(offline ? "点击右下角重新连接" : (listening ? "说完稍停，就会自动发送" : "轻点麦克风开始说话，或直接打字"))
@@ -323,14 +328,14 @@ private struct ConversationView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: 12) {
         ForEach(dialogue.turns) { turn in
-          VStack(alignment: .leading, spacing: 10) {
+          VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: turn.question)
               .font(.system(size: 14, weight: .medium)).lineSpacing(4)
               .textSelection(.enabled)
               .fixedSize(horizontal: false, vertical: true)
-              .padding(.horizontal, 13).padding(.vertical, 8)
+              .padding(.horizontal, 13).padding(.vertical, 6)
               .background(ink.bubble, in: RoundedRectangle(cornerRadius: 16))
               .opacity(turn.pending ? 0.76 : 1)
               .frame(maxWidth: 400, alignment: .trailing)
@@ -356,7 +361,7 @@ private struct ConversationView: View {
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 20).padding(.vertical, 14)
+      .padding(.horizontal, 20).padding(.vertical, 11)
     }
     .defaultScrollAnchor(.bottom, for: .initialOffset)
     .defaultScrollAnchor(.top, for: .alignment)

@@ -15,8 +15,8 @@ import Foundation
     chat.receive(["seq": 2, "kind": "edit", "text": "补充"])
     chat.receive(["seq": 1, "delta": "迟到的文字"])
     precondition(chat.turns.count == 2 && chat.turns[0].answer == answer && !chat.turns[1].pending)
-    _ = chat.request("say", text: "OK", audio: Data([1, 2]), spoken: true)
-    precondition(chat.pendingStatus == "正在复核")
+    _ = chat.request("say", text: "OK", spoken: true)
+    precondition(chat.pendingStatus == "正在理解")
     chat.receive(["seq": 3, "kind": "keep"])
     precondition(chat.pendingStatus == nil && chat.turns.count == 2 && chat.active == 2)
     _ = chat.request("say", text: "尚未发送的草稿")
@@ -42,18 +42,97 @@ import Foundation
     )
   }
 
+  @MainActor static func testBrowser() async throws {
+    signal(SIGPIPE, SIG_IGN)
+    let connection = Connection(fixture: true)
+    defer { connection.close() }
+    var state = Dialogue()
+    var ready = false
+    var failed = false
+    var completed = 0
+    var receipts = 0
+    var actions = [String]()
+    var cancelled = false
+    connection.receive = { msg in
+      if msg["ready"] as? Bool == true {
+        ready = true
+        return
+      }
+      if let tool = msg["tool"] as? String {
+        actions.append(tool)
+        print("tool", tool)
+      }
+      if msg["toolFinished"] as? Bool == true && msg["ok"] as? Bool == true { receipts += 1 }
+      if let id = msg["id"] as? Int, msg["approval"] != nil { connection.decide(id, allow: false) }
+      state.receive(msg)
+      if msg["kind"] as? String == "cancel" { cancelled = true }
+      if msg["done"] != nil { completed = msg["seq"] as? Int ?? 0 }
+      if let error = msg["error"] {
+        print(error)
+        failed = true
+      }
+    }
+    connection.disconnected = { failed = true }
+    connection.open()
+    func wait(_ check: () -> Bool) async throws {
+      let start = Date()
+      while !failed && !check() && Date().timeIntervalSince(start) < 55 {
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      if failed || !check() { throw NSError(domain: "VoiceToolTimeout", code: 1) }
+    }
+    try await wait { ready }
+    connection.send(
+      state.request("say", text: "打开 https://travel.example/ ，在网页的目的地搜索框填入杭州并回车。读取查询结果，只回答旅行代号。"))
+    try await wait { completed == 1 }
+    print("Browser:", state.turns.last?.answer ?? "")
+    guard receipts >= 2, state.turns.last?.answer.contains("湖蓝七号") == true else {
+      throw NSError(domain: "BrowserReceipt", code: 2)
+    }
+    connection.send(state.request("say", text: "用计算工具算 1823*987+11，只回复数字。"))
+    try await wait { completed == 2 }
+    guard actions.contains("计算"), state.turns.last?.answer.contains("1799312") == true else {
+      throw NSError(domain: "CalculatorReceipt", code: 3)
+    }
+    connection.send(state.request("say", text: "用时钟查一下现在上海的时间。"))
+    try await wait { completed == 3 }
+    guard actions.contains("查询时间") else { throw NSError(domain: "ClockReceipt", code: 4) }
+    let before = actions.count
+    connection.send(state.request("say", text: "请打开 https://travel.example/slow 再点击介绍。"))
+    try await wait { actions.dropFirst(before).contains("打开网页") }
+    try await Task.sleep(for: .milliseconds(200))
+    connection.send(state.request("cancel"))
+    try await wait { cancelled }
+    try await Task.sleep(for: .milliseconds(3300))
+    guard state.active == nil, completed == 3, !actions.dropFirst(before).contains("点击控件") else {
+      throw NSError(domain: "BrowserCancel", code: 5)
+    }
+    connection.send(state.request("say", text: "请用浏览器重新打开 https://travel.example/ ，只回复网页标题。"))
+    try await wait { completed == 6 }
+    guard state.turns.last?.answer.contains("旅行资料") == true else {
+      throw NSError(domain: "BrowserRecovery", code: 6)
+    }
+    print(
+      "PASS AgentScope → Mac Chrome → page result, arithmetic, clock, mid-navigation cancel and recovery"
+    )
+  }
+
   @MainActor static func main() async throws {
+    if CommandLine.arguments.contains("--browser") {
+      try await testBrowser()
+      return
+    }
     testTurns()
     var q = FinalQueue()
     let first = q.start()
     let second = q.start()
-    precondition(q.finish(second, text: "第二句", audio: Data()).isEmpty)
-    precondition(q.finish(first, text: "第一句", audio: Data()).map { $0.0 } == ["第一句", "第二句"])
+    precondition(q.finish(second, text: "第二句").isEmpty)
+    precondition(q.finish(first, text: "第一句") == ["第一句", "第二句"])
     let stale = q.start()
     q.clear()
-    precondition(q.finish(stale, text: "迟到", audio: Data()).isEmpty)
+    precondition(q.finish(stale, text: "迟到").isEmpty)
     let noise = q.start()
-    precondition(q.finish(noise, text: "", audio: Data()).isEmpty)
+    precondition(q.finish(noise, text: "").isEmpty)
     var d = Dialogue()
     let firstRequest = d.request("say", text: "说个故事")
     precondition(firstRequest["audio"] == nil)
