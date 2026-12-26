@@ -35,6 +35,18 @@ struct TestAXCatalog {
     }
     precondition(InstalledApp.matches("Calendar", in: apps).first?.title == "日历")
     precondition(InstalledApp.matches("日历", in: apps).first?.url == calendar.url)
+    let maps = InstalledApp(url: URL(fileURLWithPath: "/System/Applications/Maps.app"),
+                            bundle: "com.apple.Maps", title: "Maps")
+    for name in ["地图", "地圖", "Maps", "Apple Maps", "苹果地图", "Apple 地图", "蘋果地圖"] {
+      precondition(InstalledApp.matches(name, in: apps + [maps]).map(\.url) == [maps.url])
+    }
+    for name in ["Google Maps", "高德地图", "地图.app", "打开地图"] {
+      precondition(InstalledApp.matches(name, in: [maps]).isEmpty)
+    }
+    let otherMaps = InstalledApp(url: URL(fileURLWithPath: "/Applications/Maps.app"),
+                                 bundle: "dev.example.maps", title: "Maps")
+    precondition(InstalledApp.matches("Apple Maps", in: [otherMaps]).isEmpty)
+    precondition(InstalledApp.matches("Maps", in: [maps, otherMaps]).count == 2)
     precondition(InstalledApp.matches("studio", in: apps).isEmpty)
     precondition(InstalledApp.suggestions("studio", in: apps) == ["Visual Studio Code"])
     let duplicate = InstalledApp(url: URL(fileURLWithPath: "/Applications/Virtual Studio Code.app"),

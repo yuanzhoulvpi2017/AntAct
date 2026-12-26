@@ -25,19 +25,30 @@ import Security
           try AgentKey.remove()
           return
         }
-        defer { try? AgentKey.remove() }
+        defer { for p in ModelProvider.allCases { try? AgentKey.remove(p) } }
         let empty = try AgentKey.load()
         precondition(empty == nil)
         try AgentKey.store("offline-test-value")
         let saved = try AgentKey.load()
         precondition(saved == "offline-test-value")
+        for p in ModelProvider.allCases where p != .deepseek {
+          precondition(!AgentKey.exists(p))
+          try AgentKey.store("fixture-" + p.rawValue, for: p)
+          precondition(AgentKey.exists(p))
+        }
         try AgentKey.store("offline-test-replacement")
         let replacement = try AgentKey.load()
         precondition(replacement == "offline-test-replacement")
         try AgentKey.remove()
         let removed = try AgentKey.load()
         precondition(removed == nil)
-        print("PASS keychain save, read, replace, remove using a unique fixture")
+        for p in ModelProvider.allCases where p != .deepseek {
+          let key = try AgentKey.load(p)
+          precondition(key == "fixture-" + p.rawValue)
+          try AgentKey.remove(p)
+          precondition(!AgentKey.exists(p))
+        }
+        print("PASS four isolated keychain fixtures, save, read, replace, remove")
       #endif
     }
   }

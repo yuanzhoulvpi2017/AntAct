@@ -16,6 +16,13 @@ import SwiftUI
       await Task.yield()
     }
     let rect = host.bounds
+    // The host bitmap alone cannot detect square pixels under the glass.
+    guard let glass = panel.contentView as? NSGlassEffectView, let layer = glass.layer else {
+      preconditionFailure("Missing glass surface")
+    }
+    precondition(glass.cornerRadius == PanelLayout.cornerRadius && layer.cornerRadius == glass.cornerRadius)
+    precondition(layer.masksToBounds && layer.cornerCurve == .continuous && layer.bounds.size == rect.size)
+    precondition(!panel.isOpaque && panel.backgroundColor == NSColor.clear && panel.hasShadow)
     let standard = NSSize(
       width: PanelLayout.compact.width,
       height: session.expanded ? PanelLayout.tall : PanelLayout.compact.height)
@@ -34,25 +41,55 @@ import SwiftUI
   session.pinned = true
   precondition(panel.level == .floating && panel.collectionBehavior.contains(.canJoinAllSpaces))
   if Connection.local {
+    let suite = "com.antact.voice.preview." + UUID().uuidString
+    let preferences = UserDefaults(suiteName: suite)!
+    defer { preferences.removePersistentDomain(forName: suite) }
+    precondition(ModelChoice.load(preferences) == .original)
+    for provider in ModelProvider.allCases {
+      let models = provider.models
+      precondition(!models.isEmpty && Set(models.map(\.id)).count == models.count)
+      ModelChoice(provider: provider, model: models.last!).save(preferences)
+      precondition(ModelChoice.load(preferences).provider == provider)
+    }
+    for provider in ModelProvider.allCases {
+      precondition(ModelChoice.load(preferences, for: provider).model == provider.models.last)
+    }
     session.beginSetup()
     session.theme = .light
     await render("setup")
     session.theme = .dark
     await render("setup-dark")
     session.configuring = false
+    session.savedProviders = [.deepseek, .openai]
     let agent = Connection()
+    precondition(ModelChoice.load(nil, for: .openai).model.id == "gpt-5.4-mini")
+    let probe = ModelChoice.lookup(provider: "openai", model: "gpt-6.1-terra")!
+    precondition(probe.model.vision)
+    let child = ModelChoice.lookup(provider: "glm", model: "glm-4.7")!
+    let split = ModelRoutes(main: probe, child: child, vision: .original)
+    split.save(preferences)
+    precondition(ModelRoutes.load(preferences) == split)
+    precondition(split.configuration(keys: [.openai: "test"]) == nil)
+    ModelRoutes(main: probe).save(preferences)
+    precondition(ModelRoutes.load(preferences) == ModelRoutes(main: probe))
     var ready = false
     var replied = false
     agent.receive = { packet in
-      if packet["ready"] as? Bool == true { ready = true }
+      if packet["ready"] as? Bool == true {
+        ready = packet["agentSettings"] as? Int == 1
+          && packet["provider"] as? String == probe.provider.rawValue
+          && packet["model"] as? String == probe.model.id
+          && packet["childModel"] as? String == child.model.id
+          && packet["visionModel"] as? String == split.observer?.model.id
+      }
       if packet["kind"] as? String == "cancel" { replied = true }
     }
-    agent.open(key: "offline-local-test")
+    agent.open(keys: [.openai: "test1", .glm: "test2", .deepseek: "test3"], routes: split)
     for _ in 0..<400 {
       if ready { break }
       try? await Task.sleep(for: .milliseconds(100))
     }
-    precondition(ready, "Bundled AgentScope did not start")
+    precondition(ready, "Bundled AgentScope did not advertise tool settings")
     agent.send(["op": "cancel", "seq": 1])
     for _ in 0..<50 {
       if replied { break }
@@ -201,8 +238,55 @@ import SwiftUI
   precondition(panel.frame.size == larger)
   session.resetWindow()
   precondition(!session.expanded && panel.frame.size == PanelLayout.compact)
+  await checkSettings(session, output: output)
   print("PASS resizable glass panel, pin toggle, transparency, manual size and reset")
   print(
     "PASS hidden panel, typed and spoken input, acknowledgement, pause, resume, themes, long answers, Markdown and connection loss"
   )
+}
+
+@MainActor private func checkSettings(_ session: VoiceSession, output: String?) async {
+  let settings = SettingsPanel(session: session) { permission in
+    switch permission {
+    case .accessibility, .microphone: return .granted
+    case .screen: return .requestable
+    case .speech: return .needsSettings
+    }
+  }
+  let glass = settings.contentView as! NSGlassEffectView
+  let host = glass.contentView as! NSHostingView<SettingsView>
+  session.receive(["ready": true, "agentSettings": 1])
+  let saved = session.agentOptions
+  defer { session.agentOptions = saved }
+  func render(_ name: String, page: SettingsPage, theme: VoiceSession.Theme = .light) async {
+    session.settingsPage = page
+    session.theme = theme
+    settings.appearance = theme.appearance
+    for _ in 0..<4 {
+      glass.layoutSubtreeIfNeeded()
+      CATransaction.flush()
+      await Task.yield()
+    }
+    precondition(!settings.isVisible && host.bounds.width >= settings.minSize.width)
+    guard let output else { return }
+    let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    try! bitmap.representation(using: .png, properties: [:])!.write(
+      to: URL(fileURLWithPath: output).appendingPathComponent("settings-\(name).png"))
+  }
+  session.agentOptions.selection.remove(.history)
+  session.agentOptions.selection.remove(.fill)
+  await render("tools", page: .tools)
+  await render("dark", page: .tools, theme: .dark)
+  await render("agents", page: .agents, theme: .dark)
+  await render("permissions", page: .permissions)
+  await render("permissions-dark", page: .permissions, theme: .dark)
+  await render("model", page: .model)
+  await render("model-dark", page: .model, theme: .dark)
+  await render("browser", page: .browser)
+  await render("appearance", page: .appearance)
+  session.agentOptions.chatOnly = true
+  settings.setContentSize(settings.minSize)
+  await render("compact", page: .tools)
+  print("PASS independent settings window, tools, delegation, permissions, model, browser and appearance")
 }

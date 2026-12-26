@@ -104,7 +104,8 @@ struct Dialogue {
       if let value = msg["approval"] as? String, let call = msg["id"] as? Int {
         approval = Approval(id: call, prompt: value)
       }
-      if msg["toolFinished"] != nil || msg["delta"] != nil || msg["done"] != nil {
+      // B can still be speaking while its desktop agent waits for a decision.
+      if msg["toolFinished"] != nil || msg["done"] != nil || (msg["delta"] != nil && approval == nil) {
         operation = nil
         approval = nil
       }

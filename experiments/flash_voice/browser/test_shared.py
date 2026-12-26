@@ -1,6 +1,7 @@
 """Exercise the real MV3 worker and native host using a throwaway Chrome for Testing profile."""
 
 import asyncio
+import json
 import tempfile
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from playwright.async_api import async_playwright
 
 from driver import SharedWindow
 from install import install
-from fixture import HOME, RESULTS
+from fixture import HOME, RESULTS, CUSTOM, exercise_visual_flow
 
 
 async def main():
@@ -17,6 +18,8 @@ async def main():
             profile = Path(tmp) / "Profile"
             support = Path(tmp) / "Support"
             extension = install(support, profile)
+            assert "debugger" not in json.loads((extension / "manifest.json").read_text())["permissions"]
+            extension = install(support, profile, visual=True)
             ctx = await pw.chromium.launch_persistent_context(
                 profile,
                 channel="chromium",
@@ -37,6 +40,8 @@ async def main():
                 if not url.startswith("https://travel.example/"):
                     return await route.abort()
                 body = RESULTS if "/results" in url else HOME
+                if "/custom" in url:
+                    body = CUSTOM
                 body += """<p id="status" style="position:fixed;right:10px;top:0"></p><script>
                   if(location.pathname==='/personal') localStorage.setItem('fixture','active');
                   if(localStorage.getItem('fixture')==='active')document.getElementById('status').textContent='已登录测试账号';
@@ -62,6 +67,21 @@ async def main():
                 data = await run("open", url="https://travel.example/", new_tab=False)
                 assert "已登录测试账号" in data["text"] and "secret-not-for-snapshot" not in str(data), data
                 assert len((await run("tabs", action="list", tab=0))["tabs"]) == 1
+                def custom_page():
+                    return next(p for p in ctx.pages if p.url.endswith("/custom"))
+
+                await exercise_visual_flow(run, custom_page, shared=True)
+                image = await run("visual_view")
+                other_id = await worker.evaluate("""async () =>
+                  (await chrome.tabs.create({windowId:session.windowId,url:home,active:true})).id""")
+                try:
+                    await run("visual_click", frame=image["frame"], x=48, y=42, label="展开地图", effect="ordinary")
+                except ValueError:
+                    assert await custom_page().title() == "svg"
+                else:
+                    raise AssertionError("Clicked an inactive tab")
+                await worker.evaluate("id=>chrome.tabs.remove(id)", other_id)
+                data = await run("open", url="https://travel.example/", new_tab=False)
 
                 def ref(label):
                     return next(c["ref"] for c in data["controls"] if c["label"] == label)

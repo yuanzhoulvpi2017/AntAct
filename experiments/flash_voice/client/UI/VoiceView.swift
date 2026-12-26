@@ -65,8 +65,6 @@ struct VoiceView: View {
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @Environment(\.colorSchemeContrast) private var contrast
   @FocusState private var inputFocused: Bool
-  @State private var preferences = false
-  @State private var confirmRemoval = false
   private var solid: Bool { reduceTransparency || contrast == .increased }
   private var ink: Ink {
     Ink(dark: scheme == .dark, transparency: solid ? 0 : session.transparency)
@@ -77,7 +75,7 @@ struct VoiceView: View {
       header
       Rectangle().fill(ink.faint).frame(height: 0.5).padding(.horizontal, 19)
       if session.configuring {
-        KeySetup(session: session, ink: ink)
+        ModelEditor(session: session, ink: ink, compact: true)
       } else {
         if session.dialogue.turns.isEmpty {
           Welcome(
@@ -111,7 +109,7 @@ struct VoiceView: View {
     .background {
       // The NSGlassEffectView behind this layer samples the desktop. Only
       // vary the neutral backing, never fade the actual text and controls.
-      let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+      let shape = RoundedRectangle(cornerRadius: PanelLayout.cornerRadius, style: .continuous)
       shape.fill(ink.wash.opacity(1 - ink.transparency))
         .overlay {
           shape.strokeBorder(
@@ -123,7 +121,6 @@ struct VoiceView: View {
             lineWidth: 0.75)
         }
     }
-    .onChange(of: session.link) { if session.link != .online { preferences = false } }
   }
 
   private func tool(
@@ -174,10 +171,7 @@ struct VoiceView: View {
           session.pinned ? "pin.fill" : "pin", session.pinned ? "取消置顶" : "窗口置顶",
           highlighted: session.pinned
         ) { session.pinned.toggle() }
-        tool("slider.horizontal.3", "设置", highlighted: preferences) {
-          preferences.toggle()
-        }
-        .popover(isPresented: $preferences, arrowEdge: .bottom) { settings }
+        tool("slider.horizontal.3", "设置  ⌘,", action: { session.openSettings() })
         tool(
           session.expanded
             ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
@@ -186,86 +180,6 @@ struct VoiceView: View {
       }
       tool("xmark", "结束对话并退出") { NSApp.terminate(nil) }
     }.padding(.leading, 18).padding(.trailing, 13).frame(height: 44)
-  }
-
-  private var settings: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Text("窗口").font(.headline)
-        Spacer()
-        Button("还原大小与位置") {
-          preferences = false
-          session.resetWindow()
-        }.buttonStyle(.link).font(.callout)
-      }
-      Picker("外观", selection: $session.theme) {
-        ForEach(VoiceSession.Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-      }.pickerStyle(.segmented)
-      HStack(spacing: 9) {
-        Text("背景透明度")
-        Slider(value: $session.transparency, in: 0...1, step: 0.05)
-          .accessibilityLabel("背景透明度")
-        Text(ink.transparency.formatted(.percent.precision(.fractionLength(0))))
-          .monospacedDigit().frame(width: 42, alignment: .trailing)
-      }.disabled(solid)
-      if solid {
-        Text("系统已开启降低透明度或增强对比度，窗口使用实色背景。")
-          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }
-      if Connection.local {
-        Divider()
-        HStack {
-          Text("DeepSeek Flash")
-          Spacer()
-          Button("更换 Key") {
-            preferences = false
-            session.beginSetup()
-          }
-          Button("移除", role: .destructive) { confirmRemoval = true }
-            .confirmationDialog("从钥匙串移除密钥并结束本次对话？", isPresented: $confirmRemoval) {
-              Button("移除密钥", role: .destructive) {
-                preferences = false
-                session.removeKey()
-              }
-              Button("取消", role: .cancel) {}
-            }
-        }.disabled(session.dialogue.busy || session.link == .connecting)
-      }
-      Divider()
-      Picker("浏览器", selection: $session.sharedChrome) {
-        Text("沿用登录").tag(true)
-        Text("临时窗口").tag(false)
-      }.pickerStyle(.segmented).disabled(session.dialogue.busy)
-      if session.sharedChrome {
-        Text("点击 Chrome 里的 AntAct 扩展新建专用窗口。网页内容会发给模型。")
-          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if Connection.local {
-          Text("先准备扩展，再到 chrome://extensions 打开开发者模式，加载所选文件夹。")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          Button(session.extensionReady ? "更新并显示扩展" : "准备并显示扩展", action: session.prepareExtension)
-            .disabled(session.installingExtension || session.dialogue.busy)
-        } else if session.extensionReady {
-          Button("显示扩展文件夹") {
-            NSWorkspace.shared.activateFileViewerSelecting([Connection.extensionDirectory])
-          }
-        }
-      }
-      Divider()
-      Toggle(
-        "朗读回答",
-        isOn: Binding(
-          get: { session.reading }, set: { if $0 != session.reading { session.toggleRead() } }))
-      Text(microphoneHint).font(.callout).foregroundStyle(.secondary).fixedSize(
-        horizontal: false, vertical: true)
-    }.toggleStyle(.switch).frame(width: 302).padding(18)
-  }
-
-  private var microphoneHint: String {
-    switch session.inputMode {
-    case .processed: return "回声消除已开启，外放时也可以说话。"
-    case .standard: return "普通收音，回声消除不可用。外放时建议戴耳机。"
-    case nil: return "开启聆听时自动尝试消除外放回声。"
-    }
   }
 
   private var divider: some View {
@@ -342,43 +256,6 @@ struct VoiceView: View {
 
   }
 
-}
-
-private struct KeySetup: View {
-  @ObservedObject var session: VoiceSession
-  let ink: Ink
-  @State private var key = ""
-  @FocusState private var focused: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Image(systemName: "key").foregroundStyle(ink.accent)
-        Text("连接 DeepSeek Flash").font(.system(size: 16, weight: .semibold))
-        Spacer()
-        if session.connected {
-          Button("取消") { session.configuring = false }.buttonStyle(.link)
-        }
-      }
-      Text("听写和助手在本机运行，密钥保存在 Mac 钥匙串。\n对话和工具结果会发给 DeepSeek，按你的账户计费。")
-        .font(.system(size: 13)).foregroundStyle(ink.detail).fixedSize(
-          horizontal: false, vertical: true)
-      HStack(spacing: 10) {
-        SecureField("输入 DeepSeek API Key", text: $key)
-          .textFieldStyle(.plain).padding(.horizontal, 11).frame(height: 36)
-          .background(ink.field, in: RoundedRectangle(cornerRadius: 8))
-          .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? ink.focus : ink.border))
-          .focused($focused).onSubmit { session.saveKey(key) }
-        Button(session.connected ? "保存并重新连接" : "保存并开始") { session.saveKey(key) }
-          .buttonStyle(.borderedProminent).controlSize(.large).disabled(key.isEmpty)
-      }
-      if !session.keyError.isEmpty {
-        Text(session.keyError).font(.callout).foregroundStyle(.red)
-      }
-    }.padding(.horizontal, 23).frame(maxHeight: .infinity)
-      .onAppear { focused = true }
-      .onDisappear { key = "" }
-  }
 }
 
 private struct LevelBars: View {

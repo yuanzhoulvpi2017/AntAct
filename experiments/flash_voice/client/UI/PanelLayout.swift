@@ -3,6 +3,7 @@ import Foundation
 /// AppKit screen coordinates, in points. Keep the requested top left even when
 /// expanding near the Dock temporarily pushes the window up.
 struct PanelLayout: Codable, Equatable {
+  static let cornerRadius: CGFloat = 22
   static let compact = CGSize(width: 548, height: 230)
   static let minimum = CGSize(width: 456, height: 230)
   static let tall: CGFloat = 514

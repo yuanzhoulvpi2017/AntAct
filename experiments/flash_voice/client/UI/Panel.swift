@@ -16,6 +16,15 @@ import SwiftUI
     }
   }
   private let defaults: UserDefaults?
+  @Published var agentOptions: AgentOptions {
+    didSet {
+      agentOptions.save(to: defaults)
+      connection.agentOptions = agentOptions
+    }
+  }
+  @Published var settingsPage: SettingsPage = .tools
+  var openSettings: () -> Void = {}
+  var closeSettings: () -> Void = {}
   static let defaultTransparency = 0.70
   @Published var transparency: Double {
     didSet { defaults?.set(transparency, forKey: "panelTransparency") }
@@ -45,6 +54,9 @@ import SwiftUI
   @Published var link: Link = .connecting
   @Published var configuring = false
   @Published var keyError = ""
+  @Published private(set) var routes: ModelRoutes
+  var modelChoice: ModelChoice { routes.main }
+  @Published var savedProviders = Set<ModelProvider>()
   @Published var installingExtension = false
   @Published var extensionReady = Connection.extensionPrepared
   @Published var dialogue = Dialogue()
@@ -81,11 +93,13 @@ import SwiftUI
     if speaking { return "朗读中" }
     if micStarting { return "开启麦克风…" }
     if listening { return "聆听中" }
-    return "就绪"
+    return agentOptions.chatOnly ? "仅对话" : "就绪"
   }
 
   init(defaults: UserDefaults?) {
     self.defaults = defaults
+    routes = Connection.local ? .load(defaults) : ModelRoutes()
+    agentOptions = AgentOptions.load(from: defaults)
     let savedTransparency = defaults?.object(forKey: "panelTransparency") as? Double
     transparency = min(1, max(0, savedTransparency ?? Self.defaultTransparency))
     pinned = defaults?.object(forKey: "panelPinned") as? Bool ?? true
@@ -93,6 +107,7 @@ import SwiftUI
     let saved = defaults?.string(forKey: "theme") ?? ""
     theme = Theme(rawValue: saved) ?? ["浅色": Theme.light, "深色": .dark][saved] ?? .system
     super.init()
+    connection.agentOptions = agentOptions
     connection.sharedChrome = sharedChrome
     speaker.delegate = self
     voice.level = { [weak self] in self?.meter.push($0) }
@@ -110,27 +125,41 @@ import SwiftUI
   }
 
   func connect() {
-    if Connection.local {
-      do {
-        guard let key = try AgentKey.load() else {
-          beginSetup()
-          return
-        }
-        startAgent(key)
-      } catch {
-        beginSetup()
-        keyError = "无法读取登录钥匙串，请解锁后重试。"
-      }
-    } else {
-      startAgent(nil)
+    guard Connection.local else { startAgent([:]); return }
+    savedProviders = Set(ModelProvider.allCases.filter { AgentKey.exists($0) })
+    guard let keys = credentials(for: routes) else {
+      let reason = keyError
+      beginSetup()
+      if !savedProviders.isEmpty { keyError = reason }
+      return
     }
+    startAgent(keys)
   }
 
-  private func startAgent(_ key: String?) {
+  private func credentials(for proposed: ModelRoutes) -> [ModelProvider: String]? {
+    var keys: [ModelProvider: String] = [:]
+    for provider in proposed.providers {
+      do {
+        guard let key = try AgentKey.load(provider) else {
+          savedProviders.remove(provider)
+          keyError = "请先配置 \(provider.name) API Key"
+          return nil
+        }
+        savedProviders.insert(provider)
+        keys[provider] = key
+      } catch {
+        keyError = "无法读取 \(provider.name) 密钥，请检查登录钥匙串权限。"
+        return nil
+      }
+    }
+    return keys
+  }
+
+  private func startAgent(_ keys: [ModelProvider: String]) {
     configuring = false
     link = .connecting
     notice = nil
-    connection.open(key: key)
+    connection.open(keys: keys, routes: routes)
   }
 
   func beginSetup() {
@@ -141,31 +170,66 @@ import SwiftUI
     if link == .connecting { link = .offline }
   }
 
-  func saveKey(_ text: String) {
-    let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard (1...512).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) })
-    else {
-      keyError = "请输入完整的 DeepSeek API Key"
-      return
-    }
-    do {
-      try AgentKey.store(key)
-      dialogue = Dialogue()
-      startAgent(key)
-    } catch {
-      keyError = "未能保存，请检查登录钥匙串权限。"
-    }
+  func choice(for provider: ModelProvider) -> ModelChoice {
+    ModelChoice.load(defaults, for: provider)
   }
 
-  func removeKey() {
+  @discardableResult func applyRoutes(_ proposed: ModelRoutes) -> Bool {
+    guard Connection.local, !dialogue.busy, link != .connecting,
+      proposed.vision?.model.vision != false, let keys = credentials(for: proposed)
+    else { return false }
+    resetConversation()
+    routes = proposed
+    routes.save(defaults)
+    keyError = ""
+    startAgent(keys)
+    return true
+  }
+
+  func saveCredential(for choice: ModelChoice, text: String, setup: Bool) -> Bool {
+    guard Connection.local, !dialogue.busy, link != .connecting else { return false }
+    let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !key.isEmpty {
+      guard key.utf8.count <= 512, key.utf8.allSatisfy({ (33...126).contains($0) }) else {
+        keyError = "请输入完整的 \(choice.provider.name) API Key"
+        return false
+      }
+      do {
+        try AgentKey.store(key, for: choice.provider)
+        savedProviders.insert(choice.provider)
+      } catch {
+        keyError = "未能保存密钥，请检查登录钥匙串权限。"
+        return false
+      }
+    }
+    keyError = ""
+    if setup { return applyRoutes(ModelRoutes(main: choice)) }
+    if routes.providers.contains(choice.provider) { return applyRoutes(routes) }
+    return true
+  }
+
+  private func resetConversation() {
+    shutdown()
+    dialogue = Dialogue()
+    input = ""
+    draft = ""
+    link = .offline
+  }
+
+  func removeKey(_ provider: ModelProvider) {
+    guard Connection.local, !dialogue.busy, link != .connecting else { return }
     do {
-      try AgentKey.remove()
-      shutdown()
-      dialogue = Dialogue()
-      link = .offline
+      try AgentKey.remove(provider)
+      savedProviders.remove(provider)
+      keyError = ""
+      guard routes.providers.contains(provider) else { return }
+      routes = ModelRoutes(main: modelChoice)
+      routes.save(defaults)
+      closeSettings()
+      resetConversation()
       beginSetup()
     } catch {
-      inform("未能移除密钥，请检查登录钥匙串权限")
+      keyError = "未能移除密钥，请检查登录钥匙串权限。"
     }
   }
 
@@ -216,6 +280,10 @@ import SwiftUI
 
   func receive(_ msg: Packet) {
     if msg["ready"] as? Bool == true {
+      if let provider = msg["provider"] as? String, let model = msg["model"] as? String,
+        let choice = ModelChoice.lookup(provider: provider, model: model) {
+        if !Connection.local { routes = ModelRoutes(main: choice) }
+      }
       dialogue = Dialogue()
       link = .online
       return
@@ -225,6 +293,7 @@ import SwiftUI
     let firstText = dialogue.active == seq && !dialogue.answering && msg["delta"] != nil
     let previous = dialogue.active
     dialogue.receive(msg)
+    if dialogue.approval != nil { closeSettings() }
     if let kind = msg["kind"] as? String {
       switch kind {
       case "hold": speaker.pauseSpeaking(at: .immediate)
@@ -324,12 +393,17 @@ import SwiftUI
 }
 
 final class VoicePanel: NSPanel {
+  var openSettings: () -> Void = {}
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
 
   // This accessory app has no main menu to forward editing shortcuts.
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    if flags == .command, event.charactersIgnoringModifiers == "," {
+      openSettings()
+      return true
+    }
     if let editor = firstResponder as? NSTextView, flags == .command {
       switch event.charactersIgnoringModifiers {
       case "a": editor.selectAll(nil)
@@ -351,6 +425,7 @@ final class VoicePanel: NSPanel {
   private lazy var layout = PanelLayout.load(from: defaults)
   private var applyingFrame = false
   private var panel: VoicePanel!
+  private var settingsPanel: SettingsPanel?
   static func main() {
     signal(SIGPIPE, SIG_IGN)
     let app = NSApplication.shared
@@ -385,8 +460,29 @@ final class VoicePanel: NSPanel {
 
   private func setPinned(_ pinned: Bool) {
     panel.level = pinned ? .floating : .normal
+    settingsPanel?.level = panel.level
     panel.collectionBehavior =
       pinned ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.fullScreenAuxiliary]
+  }
+
+  private func showSettings() {
+    guard session.dialogue.approval == nil, !session.configuring else {
+      panel.makeKeyAndOrderFront(nil)
+      return
+    }
+    if settingsPanel == nil { settingsPanel = SettingsPanel(session: session) }
+    guard let settingsPanel else { return }
+    settingsPanel.appearance = session.theme.appearance
+    settingsPanel.level = panel.level
+    if !settingsPanel.isVisible, let screen = panel.screen ?? NSScreen.main {
+      let area = screen.visibleFrame
+      let width = min(settingsPanel.frame.width, area.width)
+      let height = min(settingsPanel.frame.height, area.height)
+      settingsPanel.setFrame(
+        NSRect(x: area.midX - width / 2, y: area.midY - height / 2,
+               width: width, height: height), display: false)
+    }
+    settingsPanel.makeKeyAndOrderFront(nil)
   }
 
   func windowDidMove(_ notification: Notification) {
@@ -432,13 +528,19 @@ final class VoicePanel: NSPanel {
     session.setPinned = { [weak self] in self?.setPinned($0) }
     let glass = NSGlassEffectView(frame: rect)
     glass.style = .regular
-    glass.cornerRadius = 22
+    glass.cornerRadius = PanelLayout.cornerRadius
     let host = NSHostingView(rootView: VoiceView(session: session))
     host.sizingOptions = []
     host.frame = rect
     host.autoresizingMask = [.width, .height]
     glass.contentView = host
     panel.contentView = glass
+    // The glass radius shapes the material, but the key window's shadow
+    // also sees the backing layer. Clip that layer to the SwiftUI outline.
+    glass.wantsLayer = true
+    glass.layer?.cornerCurve = .continuous
+    glass.layer?.cornerRadius = PanelLayout.cornerRadius
+    glass.layer?.masksToBounds = true
     session.resize = { [weak self] expanded in
       guard let self else { return }
       layout.expanded = expanded
@@ -452,7 +554,17 @@ final class VoicePanel: NSPanel {
       layout.save(to: defaults)
     }
     panel.appearance = session.theme.appearance
-    session.setAppearance = { [weak self] in self?.panel.appearance = $0 }
+    session.setAppearance = { [weak self] in
+      self?.panel.appearance = $0
+      self?.settingsPanel?.appearance = $0
+    }
+    session.openSettings = { [weak self] in self?.showSettings() }
+    session.closeSettings = { [weak self] in
+      guard let self, settingsPanel?.isVisible == true else { return }
+      settingsPanel?.close()
+      panel.makeKeyAndOrderFront(nil)
+    }
+    panel.openSettings = session.openSettings
     applyLayout()
     panel.delegate = self
     if CommandLine.arguments.contains("--check-panel") {

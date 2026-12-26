@@ -2,12 +2,14 @@
 
 import asyncio
 import logging
+import os
 
-from backend import Conversation, make_model
+from agent.conversation import Conversation
+from agent.models import make_model
 
 
 async def main():
-    model = make_model()
+    model = make_model(provider=os.getenv("ANTACT_PROVIDER", "deepseek"), model_id=os.getenv("ANTACT_MODEL"))
     events = []
     session = Conversation(model, events.append)
     worker = session.worker

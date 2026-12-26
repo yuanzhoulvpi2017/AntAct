@@ -1,6 +1,6 @@
 import asyncio
 from driver import public_url, Driver
-from fixture import Fixture
+from fixture import Fixture, exercise_visual_flow
 
 
 async def main():
@@ -106,6 +106,18 @@ async def main():
         await asyncio.sleep(0.05)
         await driver.stop()
         assert driver.job is None and driver.key is None
+        await exercise_visual_flow(run, lambda: window.page, shared=False)
+        view = await run("visual_view")
+        driver.key = (6, 9)
+        driver.job = asyncio.create_task(driver.execute({
+            "name": "visual_click",
+            "args": dict(frame=view["frame"], x=45, y=108, effect="ordinary", label="图标"),
+        }))
+        async with asyncio.timeout(4):
+            while driver.confirmation is None:
+                await asyncio.sleep(0.01)
+        await driver.stop()
+        assert await window.page.title() != "sent"
         print(
             "PASS open/read/fill/Enter/click/new tab/switch/close/back/scroll/denial/stale refs/cancel during startup, approval and read"
         )

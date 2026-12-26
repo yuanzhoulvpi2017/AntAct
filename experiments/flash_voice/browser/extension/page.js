@@ -3,11 +3,12 @@
   if (globalThis.antactPage) return;
   const {snapshot, target, sensitive} = globalThis.antactDOM;
   const refs = new Map();
-  let prepared;
+  let prepared, visual;
 
   function inspect(prefix) {
     refs.clear();
     prepared = null;
+    visual = globalThis.antactDOM.visual(globalThis.antactDOM);
     const {nodes, controls, text} = snapshot();
     const visible = [];
     for (const [index, node] of nodes.entries()) {
@@ -48,6 +49,11 @@
 
   globalThis.antactPage = ({op, name, args, ticket, prefix}) => {
     if (op === "snapshot") return inspect(prefix);
+    if (op === "visual") {
+      if (!visual) return {error:"请先读取当前网页。"};
+      return visual(name, args, refs.get(args.ref));
+    }
+    visual = null;
     if (name === "history") {
       history.go(args.direction === "back" ? -1 : 1);
       return {};
@@ -68,6 +74,10 @@
       return {error: "控件已变化，请重新读取。"};
     }
     if (op === "prepare") {
+      if (name === "click" && args.try_visual && typeof node.click !== "function") {
+        visual = globalThis.antactDOM.visual(globalThis.antactDOM);
+        return {ok:false, unclicked:true, label, error:"控件无法直接点击，尚未点击。"};
+      }
       prepared = {control, ticket};
       return {hostname: location.hostname, label, submit: current.submit, ticket};
     }

@@ -14,8 +14,13 @@ VOICE = HERE.parent
 ROOT = VOICE.parents[1]
 BUILD = ROOT / ".tools/mac-dist"
 OUT = ROOT / "dist"
-VERSION = "0.1.2"
+VERSION = "0.1.14"
 PY = "3.12.13"
+SOURCES = ["../screen_caption/Microphone", "../accessibility/AXCatalog",
+           *(p.relative_to(VOICE).with_suffix("").as_posix() for p in sorted((VOICE / "client").glob("*/*.swift")))]
+RESOURCES = ["backend.py", "models.json",
+             *(p.relative_to(VOICE).as_posix() for p in sorted((VOICE / "agent").rglob("*.py"))),
+             "browser/driver.py", "browser/native.py", "browser/install.py", "browser/extension"]
 
 
 def run(*args, **kwargs):
@@ -89,10 +94,10 @@ def assemble(arch, app, work, identity):
     mac.mkdir(parents=True)
     (res / "voice/browser").mkdir(parents=True)
     dependencies(arch, res / "python", work)
-    for item in ["backend.py", "toolbox.py", "browser/driver.py", "browser/native.py",
-                 "browser/install.py", "browser/extension"]:
+    for item in RESOURCES:
         source = VOICE / item
         target = res / "voice" / item
+        target.parent.mkdir(parents=True, exist_ok=True)
         if source.is_dir():
             shutil.copytree(source, target, ignore=shutil.ignore_patterns(".DS_Store"))
         else:
@@ -100,22 +105,57 @@ def assemble(arch, app, work, identity):
 
     info = dict(CFBundleIdentifier="com.antact.voice.local", CFBundleName="AntAct",
                 CFBundleExecutable="AntAct", CFBundlePackageType="APPL", CFBundleIconFile="AntAct",
-                CFBundleShortVersionString=VERSION, CFBundleVersion="3", LSUIElement=True,
+                CFBundleShortVersionString=VERSION, CFBundleVersion="15", LSUIElement=True,
                 LSMinimumSystemVersion="26.0", NSHighResolutionCapable=True,
                 NSMicrophoneUsageDescription="在这台 Mac 上听写和消除回声。麦克风音频不上传。",
-                NSSpeechRecognitionUsageDescription="本机中文听写。定稿文字会发送给 DeepSeek。")
+                NSSpeechRecognitionUsageDescription="本机中文听写。定稿文字会发送给所选模型服务商。")
     (mac.parent / "Info.plist").write_bytes(plistlib.dumps(info))
     icons = work / "AntAct.iconset"
     icons.mkdir()
     cache = BUILD / f"modules-{arch}"
     run("swift", "-module-cache-path", cache, HERE / "Icon.swift", icons)
     run("iconutil", "-c", "icns", icons, "-o", res / "AntAct.icns")
-    sources = ["../screen_caption/Microphone", "VoiceInput", "Dictation", "Connection", "Dialogue",
-               "AgentKey", "PanelLayout", "Panel", "VoiceView", "ReplyMarkdown", "ReplyView", "Preview"]
     run("swiftc", "-swift-version", "5", "-parse-as-library", "-target", f"{arch}-apple-macosx26.0",
         "-D", "LOCAL_AGENT", "-module-cache-path", cache, "-O",
-        *(VOICE / (s + ".swift") for s in sources), "-o", mac / "AntAct")
+        *(VOICE / (s + ".swift") for s in SOURCES), "-o", mac / "AntAct")
     sign(app, identity)
+
+
+def build_local(identity):
+    """Build the native app for run.sh with the same code, identity and resources as the DMG."""
+    arch = platform.machine()
+    BUILD.mkdir(parents=True, exist_ok=True)
+    out = ROOT / ".tools/flash"
+    out.mkdir(parents=True, exist_ok=True)
+    app = out / "AntAct.app"
+    stamp = out / "local-build.sha256"
+    digest = hashlib.sha256(f"{arch}:{identity}".encode())
+    files = [VOICE / (s + ".swift") for s in SOURCES]
+    files += [Path(__file__), HERE / "Icon.swift", HERE / "intel.txt"]
+    for project in [VOICE, VOICE / "browser"]:
+        files.extend([project / "pyproject.toml", project / "uv.lock"])
+    for item in RESOURCES:
+        path = VOICE / item
+        files.extend(sorted(path.rglob("*")) if path.is_dir() else [path])
+    for path in files:
+        if path.is_file() and path.name != ".DS_Store":
+            digest.update(str(path.relative_to(VOICE)).encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    revision = digest.hexdigest()
+    if (stamp.is_file() and stamp.read_text() == revision and
+            (app / "Contents/MacOS/AntAct").is_file() and
+            subprocess.run(["codesign", "--verify", "--strict", app]).returncode == 0):
+        return
+    print("正在从源码构建本机版 AntAct…", flush=True)
+    with tempfile.TemporaryDirectory(prefix="local-", dir=out) as folder:
+        work = Path(folder)
+        candidate = work / "AntAct.app"
+        assemble(arch, candidate, work, identity)
+        # Keep the last working build available until the replacement is signed.
+        if app.exists():
+            app.rename(work / "previous.app")
+        candidate.rename(app)
+        stamp.write_text(revision)
 
 
 def build(arch, identity):
@@ -151,8 +191,12 @@ if __name__ == "__main__":
     # when xcode-select points at Xcode, which breaks SwiftUI macro lookup.
     os.environ.pop("SDKROOT", None)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app-only", action="store_true", help="Build the native run.sh app without a DMG")
     parser.add_argument("--arch", choices=["arm64", "x86_64", "both"], default=platform.machine())
     add_signing_options(parser)
     args = parser.parse_args()
+    if args.app_only:
+        build_local(args.identity)
+        raise SystemExit
     for target_arch in (["arm64", "x86_64"] if args.arch == "both" else [args.arch]):
         build(target_arch, args.identity)

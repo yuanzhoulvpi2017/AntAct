@@ -6,18 +6,20 @@
 >
 > 不用等到句号。
 
-本分支提供 [AntAct Voice](experiments/flash_voice/README.md) 的持续对话和浏览器操作。Mac 负责本机听写与增量字幕，默认不开麦。AgentScope 助手使用 DeepSeek Flash 流式回答，支持暂停、继续和改口。助手可以调用计算器和时钟，也可以用 [Chrome 专用窗口](experiments/flash_voice/README.md#在新窗口里沿用-chrome-登录) 沿用网站登录，或使用 Playwright 的临时窗口。
+本分支提供 [AntAct Voice](experiments/flash_voice/README.md) 的持续对话和浏览器操作。Mac 负责本机听写与增量字幕，默认不开麦。AgentScope 助手支持 [DeepSeek、Moonshot、智谱 GLM 和 OpenAI](experiments/flash_voice/README.md#模型与密钥) 的流式回答，支持暂停、继续和改口。助手可以调用计算器和时钟，也可以用 [Chrome 专用窗口](experiments/flash_voice/README.md#在新窗口里沿用-chrome-登录) 沿用网站登录，或使用 Playwright 的临时窗口。主助手还能委派[桌面子助手](experiments/flash_voice/README.md#用鼠标和键盘操作-mac)查看目标 Mac 窗口截图、按需放大细节、移动鼠标、连续点击和输入文字。
 
-**[macOS 本机安装版](experiments/flash_voice/macos/README.md)** 将助手与运行环境打包到 AntAct.app。安装后填自己的 DeepSeek Key 即可，无需 Ubuntu。默认构建使用 Apple Development 证书，以便升级后继续识别钥匙串权限。没有证书时可加 `--ad-hoc` 构建临时测试版。
+**[macOS 本机安装版](experiments/flash_voice/macos/README.md)** 将助手与运行环境打包到 AntAct.app。安装后选择模型并填入对应的 API Key 即可，无需 Ubuntu。默认构建使用 Apple Development 证书，以便升级后继续识别钥匙串权限。没有证书时可加 `--ad-hoc` 构建临时测试版。
 
 ```bash
 python3 experiments/flash_voice/macos/package.py
 ```
 
-原有 Mac 浮窗与 Ubuntu 后端的开发版仍可运行。
+也可以从仓库直接启动。脚本会按需从当前源码构建同一个本机版，复用构建缓存，保留已安装的应用。
 
 ```bash
 bash experiments/flash_voice/run.sh
+# 可选的 Ubuntu 开发后端
+bash experiments/flash_voice/run.sh --ssh
 ```
 
 [交互设计和验收目标](experiments/flash_voice/DESIGN.md) · [部署与测试记录](experiments/flash_voice/README.md) · [旧版 Pilot](experiments/skyfall/README.md)

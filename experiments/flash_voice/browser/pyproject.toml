@@ -2,4 +2,7 @@
 name = "antact-browser"
 version = "0.1.0"
 requires-python = ">=3.11,<3.13"
-dependencies = ["playwright>=1.58,<2"]
+dependencies = [
+    "pillow>=12,<14",
+    "playwright>=1.58,<2",
+]

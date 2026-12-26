@@ -19,7 +19,13 @@ struct InstalledApp {
     self.bundle = bundle
     self.title = title
     let variants = aliases + [title, url.deletingPathExtension().lastPathComponent]
-    names = Set(variants.map(Self.key).filter { !$0.isEmpty })
+    var fullNames = Set(variants.map(Self.key).filter { !$0.isEmpty })
+    // Maps is branded "Apple Maps" but the bundle only advertises Maps and
+    // the current locale's display name. Keep aliases exact and system-only.
+    if bundle == "com.apple.Maps", url.path == "/System/Applications/Maps.app" {
+      fullNames.formUnion(["地图", "地圖", "苹果地图", "蘋果地圖", "apple地图", "apple地圖", "applemaps"])
+    }
+    names = fullNames
     var short = Set<String>()
     for variant in variants {
       let words = variant.lowercased().split { !$0.isLetter && !$0.isNumber }
@@ -286,7 +292,7 @@ final class AXCatalog {
     return Array(Set(found.map(\.title)).sorted().prefix(5))
   }
 
-  private func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+  func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     var result: CFTypeRef?
     guard AXUIElementCopyAttributeValue(node, key as CFString, &result) == .success else { return nil }
     return result
@@ -322,7 +328,7 @@ final class AXCatalog {
 
   nonisolated static func protectedField(_ subrole: String, label: String) -> Bool {
     let key = (subrole + label).lowercased().filter { !$0.isWhitespace }
-    return ["secure", "password", "passcode", "密码", "验证码", "密钥", "token", "secret", "one-time code"]
+    return ["secure", "password", "passcode", "密码", "验证码", "密钥", "token", "secret", "one-timecode", "onetimecode", "api_key", "apikey"]
       .contains(where: key.contains)
   }
 

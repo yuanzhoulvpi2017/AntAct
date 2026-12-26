@@ -9,13 +9,13 @@ import tempfile
 
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from driver import SNAPSHOT, TARGET, SENSITIVE, SUPPORT
+from driver import SNAPSHOT, TARGET, SENSITIVE, SUPPORT, VISUAL
 from native import NAME, ORIGIN
 
 SOURCE = Path(__file__).resolve().parent
 
 
-def install(root, chrome):
+def install(root, chrome, *, visual=False):
     extension = root / "Extension"
     hosts = chrome / "NativeMessagingHosts"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -30,12 +30,18 @@ def install(root, chrome):
         os.chmod(file.name, mode)
         os.replace(file.name, path)
 
-    for file in ("manifest.json", "worker.js", "start.html", "page.js"):
+    for file in ("worker.js", "start.html", "page.js"):
         put(extension / file, (SOURCE / "extension" / file).read_text())
+    # Chrome does not allow "debugger" in optional_permissions. Keep it
+    # entirely out of the normal installation, including upgrades.
+    config = json.loads((SOURCE / "extension/manifest.json").read_text())
+    if visual:
+        config["permissions"].append("debugger")
+    put(extension / "manifest.json", json.dumps(config, ensure_ascii=False, indent=2))
     # Use exactly the same DOM snapshot and control checks in both drivers.
     put(
         extension / "inspect.js",
-        f"globalThis.antactDOM = {{snapshot:{SNAPSHOT},target:{TARGET},sensitive:{SENSITIVE}}};\n",
+        f"globalThis.antactDOM = {{snapshot:{SNAPSHOT},target:{TARGET},sensitive:{SENSITIVE},visual:{VISUAL}}};\n",
     )
     put(root / "native.py", (SOURCE / "native.py").read_text())
     put(
@@ -55,4 +61,4 @@ def install(root, chrome):
 
 
 if __name__ == "__main__":
-    print(install(SUPPORT, Path.home() / "Library/Application Support/Google/Chrome"))
+    print(install(SUPPORT, Path.home() / "Library/Application Support/Google/Chrome", visual="--visual" in sys.argv))

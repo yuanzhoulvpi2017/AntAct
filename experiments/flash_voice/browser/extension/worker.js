@@ -14,6 +14,7 @@ function stop(s, error = false) {
   if (session !== s) return;
   session = null;
   s.pending = null;
+  s.visual = null;
   s.tabs.clear();
   s.port.disconnect();
   badge(error ? "!" : "", error ? "无法连接，请检查 AntAct 本机组件" : "连接 AntAct 并新建专用窗口");
@@ -30,6 +31,7 @@ function forget(id) {
   if (!s) return;
   for (const [n, tabId] of s.tabs) {
     if (tabId !== id) continue;
+    if (s.visual?.tabId === id) s.visual = null;
     s.tabs.delete(n);
     if (s.current === n) s.current = [...s.tabs.keys()].pop();
     if (!s.tabs.size) stop(s);
@@ -97,12 +99,134 @@ async function page(s, req, command) {
   });
   await owned(s, req);
   if (!out?.result || s.tabs.get(s.current) !== tab.id) fail("页面已变化，请重新读取。");
-  if (out.result.error) fail(out.result.error);
+  if (out.result.error && !out.result.unclicked) fail(out.result.error);
   return out.result;
+}
+
+// Only the explicitly enabled extension build has this permission. Attach
+// to one managed tab for each short operation, never across model inference
+// or a user confirmation. There is no caller-supplied debugger command.
+async function withViewport(s, req, tabId, action) {
+  if (!chrome.debugger || !chrome.runtime.getManifest().permissions.includes("debugger"))
+    fail("请开启看图补点，更新扩展后在 Chrome 重新加载并连接。");
+  const source = {tabId};
+  async function validate() {
+    const tab = await owned(s, req);
+    if (tab.id !== tabId || !tab.active || tab.pendingUrl || tab.status !== "complete")
+      fail("当前专用标签已变化或还在加载，请重新读取。");
+    allowed(tab.url);
+  }
+  await validate();
+  try {
+    await chrome.debugger.attach(source, "1.3");
+  } catch {
+    fail("无法连接专用标签，请检查扩展调试权限或关闭该页开发者工具。");
+  }
+  try {
+    await validate();
+    return await action(source, validate);
+  } finally {
+    await chrome.debugger.detach(source).catch(() => {});
+  }
+}
+
+async function capture(source, {width,height}) {
+  const {data} = await chrome.debugger.sendCommand(source, "Page.captureScreenshot",
+    {format:"jpeg",quality:72,captureBeyondViewport:false});
+  // Match the CSS viewport even on Retina and at non-default page zoom.
+  const blob = new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], {type:"image/jpeg"});
+  const image = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext("2d", {willReadFrequently:true}).drawImage(image, 0, 0, width, height);
+  image.close();
+  return canvas;
+}
+
+function region(canvas, {x,y}) {
+  return canvas.getContext("2d").getImageData(x-48, y-32, 96, 64).data;
+}
+
+async function encode(canvas) {
+  for (const quality of [.78,.53,.32]) {
+    const result = await canvas.convertToBlob({type:"image/jpeg", quality});
+    if (result.size > 360000) continue;
+    const bytes = new Uint8Array(await result.arrayBuffer());
+    let binary = "";
+    for (let i=0; i<bytes.length; i+=8192)
+      binary += String.fromCharCode(...bytes.subarray(i,i+8192));
+    return btoa(binary);
+  }
+  fail("网页截图过大，请缩小窗口。");
+}
+
+async function visualView(s, req, tabId) {
+  if (req.args.tab !== undefined && req.args.tab !== s.current) fail("专用标签已切换，停止操作。");
+  return withViewport(s, req, tabId, async (source, validate) => {
+    const state = await page(s, req, {op:"visual",name:"start",args:req.args});
+    await validate();
+    // The first compositor frame can still contain fallback glyphs. Let
+    // Chrome paint once before taking the image used for exact comparison.
+    if (req.args.initial) {
+      await chrome.debugger.sendCommand(source, "Page.captureScreenshot",
+        {format:"jpeg",quality:30,captureBeyondViewport:false});
+      await delay(120);
+      await page(s, req, {op:"visual",name:"verify",args:state});
+      await validate();
+    }
+    const canvas = await capture(source, state);
+    const jpeg = await encode(canvas);
+    await page(s, req, {op:"visual",name:"verify",args:state});
+    await validate();
+    s.visual = {tabId,state,canvas};
+    expireView(s, state.frame);
+    return {...state,jpeg,canScroll:true};
+  });
+}
+
+function expireView(s, frame) {
+  setTimeout(() => { if (s.visual?.state.frame === frame) s.visual = null; }, 90000);
+}
+
+async function visualInput(s, req, tabId) {
+  const view = s.visual;
+  const {args,op,ticket} = req;
+  if (!view || view.tabId !== tabId || view.state.frame !== args.frame)
+    fail("截图已失效，请重新读取。");
+  if (op === "run") s.visual = null;
+  return withViewport(s, req, tabId, async (source, validate) => {
+    if (op === "prepare") {
+      const info = await page(s, req, {op:"visual",name:"prepare",args});
+      view.ticket = crypto.randomUUID();
+      return {...info,ticket:view.ticket};
+    }
+    const scroll = req.name === "visual_scroll";
+    if (scroll) {
+      if (!Number.isInteger(args.lines) || !args.lines || Math.abs(args.lines)>8) fail("滚动行数无效。");
+      await page(s, req, {op:"visual",name:"prepare",args});
+    } else if (op !== "run" || !ticket || ticket !== view.ticket) fail("确认已失效。");
+    await page(s, req, {op:"visual",name:"verify",args});
+    const before = region(view.canvas, args);
+    const after = region(await capture(source, view.state), args);
+    if (before.some((value,i) => after[i] !== value)) fail("画面已变化，未补点，请重新读取。");
+    await page(s, req, {op:"visual",name:"commit",args});
+    await validate();
+    if (scroll) {
+      await chrome.debugger.sendCommand(source, "Input.dispatchMouseEvent",
+        {type:"mouseWheel",x:args.x,y:args.y,deltaX:0,deltaY:args.lines*40});
+      return;
+    }
+    const point = {x:args.x,y:args.y,button:"left",clickCount:1};
+    await chrome.debugger.sendCommand(source, "Input.dispatchMouseEvent", {...point,type:"mousePressed"});
+    await chrome.debugger.sendCommand(source, "Input.dispatchMouseEvent", {...point,type:"mouseReleased"});
+  });
 }
 
 async function handle(s, req) {
   const {name, args, op} = req;
+  if (name !== "visual_click" && name !== "visual_scroll") s.visual = null;
+  if (op === "prepare" && name === "visual_click") {
+    return visualInput(s, req, (await owned(s, req)).id);
+  }
   if (op === "prepare" && ["click","press","fill"].includes(name)) {
     return page(s, req, {...req, ticket:crypto.randomUUID()});
   }
@@ -116,7 +240,10 @@ async function handle(s, req) {
     return {tabs};
   }
   const tab = await owned(s, req);
-  if (name === "open") {
+  if (name === "visual_view") return visualView(s, req, tab.id);
+  if (name === "visual_click" || name === "visual_scroll") {
+    await visualInput(s, req, tab.id);
+  } else if (name === "open") {
     const url = args.url === "about:blank" ? home : allowed(args.url);
     if (args.new_tab && tab.url !== home) await create(s, req, url);
     else await chrome.tabs.update(tab.id, {url});

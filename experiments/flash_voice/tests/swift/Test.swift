@@ -109,6 +109,51 @@ import AVFoundation
     )
   }
 
+  static func testAgentOptions() {
+    let suite = "com.antact.options.test." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var options = AgentOptions.load(from: defaults)
+    precondition(options.names.count == 11)
+    let fill: Packet = ["name": "fill", "args": ["enter": false]]
+    let submit: Packet = ["name": "fill", "args": ["enter": true]]
+    precondition(options.permitsBrowser(submit))
+    let view: Packet = ["name": "visual_view"]
+    let point: Packet = ["name": "visual_click"]
+    precondition(!options.permitsBrowser(view) && !options.permitsBrowser(point))
+    options.visualClick = true
+    precondition(options.permitsBrowser(view) && options.permitsBrowser(point))
+    let wheel: Packet = ["name": "visual_scroll"]
+    precondition(options.permitsBrowser(wheel))
+    options.selection.remove(.scroll)
+    precondition(!options.permitsBrowser(wheel) && options.permitsBrowser(point))
+    options.selection.insert(.scroll)
+    for tool in [AgentTool.click, .read, .computer] {
+      options.selection.remove(tool)
+      precondition(!options.permitsBrowser(view) && !options.permitsBrowser(point) && !options.permitsBrowser(wheel))
+      options.selection.insert(tool)
+    }
+    options.selection.remove(.press)
+    options.selection.remove(.computer)
+    precondition(options.permitsBrowser(fill) && !options.permitsBrowser(submit))
+    precondition(!options.permitsBrowser(["name": "unknown"]))
+    options.browserEnabled = false
+    precondition(options.names == ["calculate", "current_time"] && !options.permitsBrowser(fill))
+    options.chatOnly = true
+    precondition(options.names.isEmpty)
+    options.save(to: defaults)
+    var restored = AgentOptions.load(from: defaults)
+    precondition(restored == options)
+    precondition(restored.visualClick && !restored.permitsBrowser(point))
+    restored.chatOnly = false
+    restored.browserEnabled = true
+    precondition(restored.permitsBrowser(fill) && !restored.permitsBrowser(submit))
+    precondition(!restored.names.contains("computer"))
+    defaults.set(Data("invalid".utf8), forKey: "agentOptions.v1")
+    precondition(AgentOptions.load(from: defaults).names.isEmpty)
+    print("PASS tool selections, local dispatch gates, chat only and preferences restore")
+  }
+
   static func testPanelLayout() {
     let main = CGRect(x: 0, y: 54, width: 1440, height: 804)
     let left = CGRect(x: -1280, y: 0, width: 1280, height: 780)
@@ -297,6 +342,7 @@ import AVFoundation
     try testVoiceInput()
     testTurns()
     testPanelLayout()
+    testAgentOptions()
     testMarkdown()
     var q = FinalQueue()
     let first = q.start()

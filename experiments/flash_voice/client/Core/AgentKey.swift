@@ -1,27 +1,35 @@
 import Foundation
 import Security
 
-/// One generic password in the current user's login keychain. No preferences or file fallback.
+/// Independent login-keychain items. Preserve the original DeepSeek service and account.
 enum AgentKey {
   #if KEYCHAIN_TEST
     private static let testID =
       ProcessInfo.processInfo.environment["ANTACT_TEST_ID"]
       .flatMap(UUID.init(uuidString:)) ?? UUID()
-    private static let service = "com.antact.voice.test." + testID.uuidString
+    private static let prefix = "com.antact.voice.test." + testID.uuidString
   #else
-    private static let service = "com.antact.voice.local.deepseek"
+    private static let prefix = "com.antact.voice.local"
   #endif
-  private static var item: [String: Any] {
+  private static func item(_ provider: ModelProvider) -> [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: service,
-      kSecAttrAccount as String: "DeepSeek",
+      kSecAttrService as String: prefix + "." + provider.rawValue,
+      kSecAttrAccount as String: provider == .deepseek ? "DeepSeek" : provider.rawValue,
       kSecAttrSynchronizable as String: false,
     ]
   }
 
-  static func load() throws -> String? {
-    var query = item
+  static func exists(_ provider: ModelProvider) -> Bool {
+    // Merely browsing the model list never fetches credential data.
+    var query = item(provider)
+    query[kSecReturnAttributes as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+  }
+
+  static func load(_ provider: ModelProvider = .deepseek) throws -> String? {
+    var query = item(provider)
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var value: CFTypeRef?
@@ -33,7 +41,8 @@ enum AgentKey {
     return key
   }
 
-  static func store(_ key: String) throws {
+  static func store(_ key: String, for provider: ModelProvider = .deepseek) throws {
+    let item = item(provider)
     let data = [kSecValueData as String: Data(key.utf8)]
     var status = SecItemUpdate(item as CFDictionary, data as CFDictionary)
     if status == errSecItemNotFound {
@@ -43,8 +52,8 @@ enum AgentKey {
     guard status == errSecSuccess else { throw CocoaError(.fileWriteNoPermission) }
   }
 
-  static func remove() throws {
-    let status = SecItemDelete(item as CFDictionary)
+  static func remove(_ provider: ModelProvider = .deepseek) throws {
+    let status = SecItemDelete(item(provider) as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {
       throw CocoaError(.fileWriteNoPermission)
     }

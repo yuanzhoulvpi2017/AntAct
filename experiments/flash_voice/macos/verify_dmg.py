@@ -37,9 +37,16 @@ def check(dmg, chrome):
         for item in resources.rglob("*"):
             if item.is_symlink():
                 assert item.resolve().is_relative_to(app)
-            assert item.name not in (".env", "deepseek.env", ".venv", "__pycache__")
+            assert not item.name.endswith(".env") and item.name not in (".venv", "__pycache__")
         run(binary, "--check-panel")
         run(python, "-I", "-B", HERE / "test_package.py", app)
+        # Run both agents from the relocated bundle. Intercept model traffic and
+        # verify that only the visual worker receives the current JPEG.
+        for suite in ("test_desktop.py", "test_providers.py", "test_agent_options.py"):
+            run(python, "-I", "-B", "-c",
+                "import sys,runpy;sys.path[:0]=sys.argv[1:3];del sys.argv[1:3];"
+                "runpy.run_path(sys.argv.pop(1),run_name='__main__')",
+                resources / "voice", HERE.parent, HERE.parent / "tests" / suite)
         if chrome:
             for name in ["fixture.py", "test_driver.py"]:
                 shutil.copy2(HERE.parent / "browser" / name, home)

@@ -21,7 +21,7 @@ def check(identity):
             flags = ["-D", "UPDATED"] if index else []
             run("swiftc", "-parse-as-library", "-D", "KEYCHAIN_TEST", *flags,
                 "-module-cache-path", BUILD / "modules-tests",
-                VOICE / "AgentKey.swift", HERE / "TestKey.swift", "-o", path)
+                VOICE / "client/Core/ModelChoice.swift", VOICE / "client/Core/AgentKey.swift", HERE / "TestKey.swift", "-o", path)
             requirements.append(sign(path, identity, "com.antact.voice.test.upgrade"))
         assert paths[0].read_bytes() != paths[1].read_bytes()
         assert requirements[0] == requirements[1]
