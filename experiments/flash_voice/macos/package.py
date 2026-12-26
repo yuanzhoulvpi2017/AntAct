@@ -14,7 +14,7 @@ VOICE = HERE.parent
 ROOT = VOICE.parents[1]
 BUILD = ROOT / ".tools/mac-dist"
 OUT = ROOT / "dist"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 PY = "3.12.13"
 
 
@@ -58,7 +58,32 @@ def dependencies(arch, dest, work):
             raise RuntimeError(f"External symlink: {path}")
 
 
-def assemble(arch, app, work):
+def sign(path, identity, identifier=None):
+    # Never silently switch to an ad hoc signature when the certificate is
+    # unavailable. An ad hoc designated requirement changes with every build.
+    args = ["codesign", "--force", "--sign", identity, "--timestamp=none"]
+    if identifier:
+        args.extend(["--identifier", identifier])
+    run(*args, path)
+    run("codesign", "--verify", "--deep", "--strict", path)
+    result = subprocess.check_output(["codesign", "-d", "-r-", path],
+                                     stderr=subprocess.STDOUT, text=True)
+    requirement = next(line.split("=>", 1)[1].strip() for line in result.splitlines()
+                       if "designated =>" in line)
+    if identity != "-" and "cdhash " in requirement:
+        raise RuntimeError("Signing did not produce a stable designated requirement")
+    return requirement
+
+
+def add_signing_options(parser):
+    signing = parser.add_mutually_exclusive_group()
+    signing.add_argument("--identity", default=os.environ.get("ANTACT_SIGN_IDENTITY") or "Apple Development:",
+                         help="Signing certificate name or SHA-1. Defaults to Apple Development.")
+    signing.add_argument("--ad-hoc", action="store_const", dest="identity", const="-",
+                         help="Temporary build only. Changes Keychain identity on update.")
+
+
+def assemble(arch, app, work, identity):
     mac = app / "Contents/MacOS"
     res = app / "Contents/Resources"
     mac.mkdir(parents=True)
@@ -75,7 +100,7 @@ def assemble(arch, app, work):
 
     info = dict(CFBundleIdentifier="com.antact.voice.local", CFBundleName="AntAct",
                 CFBundleExecutable="AntAct", CFBundlePackageType="APPL", CFBundleIconFile="AntAct",
-                CFBundleShortVersionString=VERSION, CFBundleVersion="2", LSUIElement=True,
+                CFBundleShortVersionString=VERSION, CFBundleVersion="3", LSUIElement=True,
                 LSMinimumSystemVersion="26.0", NSHighResolutionCapable=True,
                 NSMicrophoneUsageDescription="在这台 Mac 上听写和消除回声。麦克风音频不上传。",
                 NSSpeechRecognitionUsageDescription="本机中文听写。定稿文字会发送给 DeepSeek。")
@@ -86,22 +111,21 @@ def assemble(arch, app, work):
     run("swift", "-module-cache-path", cache, HERE / "Icon.swift", icons)
     run("iconutil", "-c", "icns", icons, "-o", res / "AntAct.icns")
     sources = ["../screen_caption/Microphone", "VoiceInput", "Dictation", "Connection", "Dialogue",
-               "AgentKey", "Panel", "VoiceView", "ReplyMarkdown", "ReplyView", "Preview"]
+               "AgentKey", "PanelLayout", "Panel", "VoiceView", "ReplyMarkdown", "ReplyView", "Preview"]
     run("swiftc", "-swift-version", "5", "-parse-as-library", "-target", f"{arch}-apple-macosx26.0",
         "-D", "LOCAL_AGENT", "-module-cache-path", cache, "-O",
         *(VOICE / (s + ".swift") for s in sources), "-o", mac / "AntAct")
-    run("codesign", "--force", "--sign", "-", app)
-    run("codesign", "--verify", "--deep", "--strict", app)
+    sign(app, identity)
 
 
-def build(arch):
+def build(arch, identity):
     BUILD.mkdir(exist_ok=True, parents=True)
     OUT.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"{arch}-", dir=BUILD) as folder:
         work = Path(folder)
         image = work / "image"
         app = image / "AntAct.app"
-        assemble(arch, app, work)
+        assemble(arch, app, work, identity)
         (image / "Applications").symlink_to("/Applications")
         test_home = work / "Clean Mac 测试"
         test_home.mkdir()
@@ -128,6 +152,7 @@ if __name__ == "__main__":
     os.environ.pop("SDKROOT", None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=["arm64", "x86_64", "both"], default=platform.machine())
+    add_signing_options(parser)
     args = parser.parse_args()
     for target_arch in (["arm64", "x86_64"] if args.arch == "both" else [args.arch]):
-        build(target_arch)
+        build(target_arch, args.identity)

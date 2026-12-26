@@ -13,11 +13,17 @@
 
 麦克风音频、临时字幕和 AgentScope 会话在 Mac 上处理。密钥保存在本机[钥匙串](https://developer.apple.com/documentation/security/keychain-services)，只通过应用的私有管道传给本机助手。安装包不含任何个人密钥。模型使用 DeepSeek Flash 在线 API，提交的文字和工具结果（可能包含网页文字）会发给 DeepSeek，按对应账户计费。浏览器沿用登录时，同站账号状态可能同步影响其他窗口。
 
-本版是自用测试包，使用本地临时签名，未使用 Developer ID 签名或经 Apple 公证。其他 Mac 下载或接收后可能被系统拦截，请核对来源并参阅 [Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)。受管理的 Mac 可能要求经过公证的应用。
+本版是自用测试包，默认用 Apple Development 签名，未使用 Developer ID 签名或经 Apple 公证。其他 Mac 下载或接收后可能被系统拦截，请核对来源并参阅 [Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)。受管理的 Mac 可能要求经过公证的应用。
+
+### 钥匙串与更新
+
+0.1.2 开始沿用同一签名身份。从临时签名升级时，macOS 可能再次要求授权。如果是你刚打开的 AntAct 正在请求 `com.antact.voice.local.deepseek`，可以在系统弹窗输入「登录」钥匙串密码并选「始终允许」。单次「允许」只对本次读取生效。之后保持签名身份和应用标识一致，系统就能识别更新。更换签名身份或锁定钥匙串后仍可能需要授权。参阅 [Apple 钥匙串权限](https://support.apple.com/zh-cn/guide/mac-help/kychn002/mac)和[代码签名标识](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
 
 ## 从源码构建
 
-构建机需要 macOS、Xcode、uv、Python 3.9+ 和依赖下载权限。只在本机运行构建脚本，不向 GitHub 上传 DMG。使用当前芯片架构时可以省略 `--arch`。同时构建两份需要支持两种架构的 Xcode 和运行环境，例如可运行 Intel 程序的 Apple 芯片 Mac。
+构建机需要 macOS、Xcode、uv、Python 3.9+ 和依赖下载权限。默认从构建机钥匙串选择 Apple Development 证书。存在多张证书时，用 `--identity` 或本机环境变量 `ANTACT_SIGN_IDENTITY` 指定同一张证书的名称或指纹。找不到证书时构建会停止。仅临时试用可显式传入 `--ad-hoc`，后续更新可能重新要求钥匙串授权。
+
+只在本机运行构建脚本，不向 GitHub 上传 DMG。使用当前芯片架构时可以省略 `--arch`。同时构建两份需要支持两种架构的 Xcode 和运行环境，例如可运行 Intel 程序的 Apple 芯片 Mac。
 
 ```bash
 python3 experiments/flash_voice/macos/package.py --arch both
@@ -30,10 +36,8 @@ python3 experiments/flash_voice/macos/verify_dmg.py --chrome dist/AntAct-*.dmg
 
 构建时使用空白目录、虚拟 Key 和本机模拟的 DeepSeek 响应测试浮窗、助手进程、流式回复、工具注册和扩展准备。`verify_dmg.py` 会挂载自己构建的 DMG，将应用复制到带空格和中文的临时路径，卸载镜像并重复测试。`--chrome` 另用本机 Chrome 的临时无头会话和模拟网站验证操作。测试不会访问日常 Chrome 标签或调用真实模型。
 
-单独检查钥匙串可用以下命令。它用随机服务名写入虚拟值，并在退出前移除测试条目。
+以下测试在本机编译并签名两份不同的程序。第一份向随机测试条目写入虚拟值，第二份在禁止交互的状态下读取，再由第一份清理。测试不会读取应用保存的真实 Key。
 
 ```bash
-cd experiments/flash_voice
-swiftc -parse-as-library -D KEYCHAIN_TEST AgentKey.swift macos/TestKey.swift -o ../../.tools/mac-dist/test-key
-../../.tools/mac-dist/test-key
+python3 experiments/flash_voice/macos/test_signing.py
 ```

@@ -109,6 +109,41 @@ import AVFoundation
     )
   }
 
+  static func testPanelLayout() {
+    let main = CGRect(x: 0, y: 54, width: 1440, height: 804)
+    let left = CGRect(x: -1280, y: 0, width: 1280, height: 780)
+    let below = CGRect(x: 0, y: -900, width: 1440, height: 900)
+    let screens = [main, left, below]
+    var layout = PanelLayout()
+    let initial = layout.frame(in: screens)
+    precondition(initial.size == PanelLayout.compact && initial.midX == main.midX)
+    let bottom = CGRect(x: 670, y: 54, width: 640, height: 240)
+    layout.resized(to: bottom)
+    layout.expanded = true
+    let expanded = layout.frame(in: screens)
+    precondition(main.contains(expanded) && expanded.minY == main.minY)
+    precondition(expanded.height == PanelLayout.tall && expanded.width == bottom.width)
+    layout.expanded = false
+    precondition(layout.frame(in: screens) == bottom)
+    let large = CGRect(x: -947, y: 96, width: 802, height: 553)
+    layout.resized(to: large)
+    precondition(layout.expanded && layout.frame(in: screens) == large)
+    let suite = "com.antact.layout.test." + UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    layout.save(to: prefs)
+    let restored = PanelLayout.load(from: prefs)
+    precondition(restored == layout && restored.frame(in: screens) == large)
+    let recovered = restored.frame(in: [main])
+    precondition(main.contains(recovered) && recovered.midX == main.midX)
+    let small = CGRect(x: 50, y: 50, width: 550, height: 416)
+    precondition(restored.frame(in: [small]) == small)
+    layout.expanded = false
+    let collapsed = layout.frame(in: screens)
+    precondition(collapsed.height == bottom.height && collapsed.maxY == large.maxY)
+    print("PASS panel layout, edge expansion, resize, restore, stacked and removed displays")
+  }
+
   static func testMarkdown() {
     let answer = ReplyMarkdown(
       """
@@ -261,6 +296,7 @@ import AVFoundation
     }
     try testVoiceInput()
     testTurns()
+    testPanelLayout()
     testMarkdown()
     var q = FinalQueue()
     let first = q.start()

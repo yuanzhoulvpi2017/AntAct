@@ -12,7 +12,8 @@ struct ReplyView: View, Equatable {
   let ink: Ink
 
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.ink.dark == rhs.ink.dark && lhs.source == rhs.source
+    lhs.ink.dark == rhs.ink.dark && lhs.ink.transparency == rhs.ink.transparency
+      && lhs.source == rhs.source
   }
 
   var body: some View {

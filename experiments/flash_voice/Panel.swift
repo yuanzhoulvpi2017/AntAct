@@ -16,6 +16,18 @@ import SwiftUI
     }
   }
   private let defaults: UserDefaults?
+  static let defaultTransparency = 0.70
+  @Published var transparency: Double {
+    didSet { defaults?.set(transparency, forKey: "panelTransparency") }
+  }
+  @Published var pinned: Bool {
+    didSet {
+      defaults?.set(pinned, forKey: "panelPinned")
+      setPinned(pinned)
+    }
+  }
+  var setPinned: (Bool) -> Void = { _ in }
+  var resetWindow: () -> Void = {}
   @Published var sharedChrome: Bool {
     didSet {
       defaults?.set(sharedChrome, forKey: "sharedChrome")
@@ -74,6 +86,9 @@ import SwiftUI
 
   init(defaults: UserDefaults?) {
     self.defaults = defaults
+    let savedTransparency = defaults?.object(forKey: "panelTransparency") as? Double
+    transparency = min(1, max(0, savedTransparency ?? Self.defaultTransparency))
+    pinned = defaults?.object(forKey: "panelPinned") as? Bool ?? true
     sharedChrome = defaults?.object(forKey: "sharedChrome") as? Bool ?? Connection.extensionPrepared
     let saved = defaults?.string(forKey: "theme") ?? ""
     theme = Theme(rawValue: saved) ?? ["浅色": Theme.light, "深色": .dark][saved] ?? .system
@@ -329,11 +344,12 @@ final class VoicePanel: NSPanel {
   }
 }
 
-@main @MainActor final class VoiceApp: NSObject, NSApplicationDelegate {
-  static let compact = NSSize(width: 548, height: 230)
-  static let tall: CGFloat = 514
-  let session = VoiceSession(
-    defaults: CommandLine.arguments.contains("--check-panel") ? nil : .standard)
+@main @MainActor final class VoiceApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+  private let defaults: UserDefaults? =
+    CommandLine.arguments.contains("--check-panel") ? nil : .standard
+  private lazy var session = VoiceSession(defaults: defaults)
+  private lazy var layout = PanelLayout.load(from: defaults)
+  private var applyingFrame = false
   private var panel: VoicePanel!
   static func main() {
     signal(SIGPIPE, SIG_IGN)
@@ -344,23 +360,79 @@ final class VoicePanel: NSPanel {
     withExtendedLifetime(delegate) { app.run() }
   }
 
+  private var screens: [NSRect] {
+    if defaults == nil { return [NSRect(x: 0, y: 0, width: 1440, height: 900)] }
+    let main = NSScreen.main
+    return ([main].compactMap { $0 } + NSScreen.screens.filter { $0 != main }).map(\.visibleFrame)
+  }
+
+  private func applyLayout(animate: Bool = false) {
+    applyingFrame = true
+    defer { applyingFrame = false }
+    let frame = layout.frame(in: screens)
+    if layout.topLeft == nil { layout.moved(to: frame) }
+    session.expanded = layout.expanded
+    panel.minSize = NSSize(
+      width: min(frame.width, PanelLayout.minimum.width),
+      height: min(frame.height, PanelLayout.minimum.height))
+    if panel.frame != frame {
+      panel.setFrame(
+        frame, display: true,
+        animate: animate && panel.isVisible
+          && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+  }
+
+  private func setPinned(_ pinned: Bool) {
+    panel.level = pinned ? .floating : .normal
+    panel.collectionBehavior =
+      pinned ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.fullScreenAuxiliary]
+  }
+
+  func windowDidMove(_ notification: Notification) {
+    guard !applyingFrame, !panel.inLiveResize, panel.isVisible else { return }
+    layout.moved(to: panel.frame)
+    layout.save(to: defaults)
+  }
+
+  func windowDidEndLiveResize(_ notification: Notification) {
+    // AppKit also sends this callback inside animated setFrame. Persisting
+    // that temporary frame would lose the user's position near the Dock.
+    guard !applyingFrame else { return }
+    layout.resized(to: panel.frame)
+    applyLayout()
+    layout.save(to: defaults)
+  }
+
+  func applicationDidChangeScreenParameters(_ notification: Notification) {
+    if panel != nil { applyLayout() }
+  }
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+    applyLayout()
+    panel.makeKeyAndOrderFront(nil)
+    return true
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
-    let rect = NSRect(origin: .zero, size: Self.compact)
+    let rect = NSRect(origin: .zero, size: PanelLayout.compact)
     panel = VoicePanel(
-      contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+      contentRect: rect, styleMask: [.borderless, .nonactivatingPanel, .resizable],
+      backing: .buffered,
       defer: false)
     panel.title = "AntAct Voice"
     panel.isOpaque = false
     panel.backgroundColor = .clear
-    panel.level = .floating
     panel.hidesOnDeactivate = false
-    panel.isMovableByWindowBackground = true
+    // Drag only the header. Selecting text or scrolling a table must not move the panel.
+    panel.isMovableByWindowBackground = false
     panel.hasShadow = true
     panel.isReleasedWhenClosed = false
-    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    setPinned(session.pinned)
+    session.setPinned = { [weak self] in self?.setPinned($0) }
     let glass = NSGlassEffectView(frame: rect)
     glass.style = .regular
-    glass.cornerRadius = 18
+    glass.cornerRadius = 22
     let host = NSHostingView(rootView: VoiceView(session: session))
     host.sizingOptions = []
     host.frame = rect
@@ -368,21 +440,21 @@ final class VoicePanel: NSPanel {
     glass.contentView = host
     panel.contentView = glass
     session.resize = { [weak self] expanded in
-      guard let panel = self?.panel else { return }
-      let height = expanded ? Self.tall : Self.compact.height
-      var frame = panel.frame
-      frame.origin.y = frame.maxY - height
-      frame.size.height = height
-      if let visible = panel.screen?.visibleFrame {
-        frame.origin.y = max(visible.minY, frame.origin.y)
-      }
-      panel.setFrame(
-        frame, display: true,
-        animate: panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+      guard let self else { return }
+      layout.expanded = expanded
+      applyLayout(animate: true)
+      layout.save(to: defaults)
+    }
+    session.resetWindow = { [weak self] in
+      guard let self else { return }
+      layout = PanelLayout()
+      applyLayout(animate: true)
+      layout.save(to: defaults)
     }
     panel.appearance = session.theme.appearance
     session.setAppearance = { [weak self] in self?.panel.appearance = $0 }
-    panel.center()
+    applyLayout()
+    panel.delegate = self
     if CommandLine.arguments.contains("--check-panel") {
       Task { @MainActor in
         await checkPanel(self.panel, host: host, session: self.session)

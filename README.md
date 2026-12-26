@@ -8,7 +8,7 @@
 
 本分支提供 [AntAct Voice](experiments/flash_voice/README.md) 的持续对话和浏览器操作。Mac 负责本机听写与增量字幕，默认不开麦。AgentScope 助手使用 DeepSeek Flash 流式回答，支持暂停、继续和改口。助手可以调用计算器和时钟，也可以用 [Chrome 专用窗口](experiments/flash_voice/README.md#在新窗口里沿用-chrome-登录) 沿用网站登录，或使用 Playwright 的临时窗口。
 
-**[macOS 本机安装版](experiments/flash_voice/macos/README.md)** 将助手与运行环境打包到 AntAct.app。安装后填自己的 DeepSeek Key 即可，无需 Ubuntu。源代码构建命令如下。
+**[macOS 本机安装版](experiments/flash_voice/macos/README.md)** 将助手与运行环境打包到 AntAct.app。安装后填自己的 DeepSeek Key 即可，无需 Ubuntu。默认构建使用 Apple Development 证书，以便升级后继续识别钥匙串权限。没有证书时可加 `--ad-hoc` 构建临时测试版。
 
 ```bash
 python3 experiments/flash_voice/macos/package.py

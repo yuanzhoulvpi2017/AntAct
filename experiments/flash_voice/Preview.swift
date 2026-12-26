@@ -8,7 +8,7 @@ import SwiftUI
 {
   let output = ProcessInfo.processInfo.environment["ANTACT_PREVIEW"]
   precondition(Connection().browserPrepared)
-  func render(_ name: String) async {
+  func render(_ name: String, size: NSSize? = nil) async {
     precondition(!panel.isVisible)
     for _ in 0..<3 {
       panel.contentView?.layoutSubtreeIfNeeded()
@@ -16,14 +16,23 @@ import SwiftUI
       await Task.yield()
     }
     let rect = host.bounds
-    precondition(rect.width == VoiceApp.compact.width)
-    precondition(rect.height == (session.expanded ? VoiceApp.tall : VoiceApp.compact.height))
+    let standard = NSSize(
+      width: PanelLayout.compact.width,
+      height: session.expanded ? PanelLayout.tall : PanelLayout.compact.height)
+    precondition(rect.size == (size ?? standard))
     guard let output else { return }
     let bitmap = host.bitmapImageRepForCachingDisplay(in: rect)!
     host.cacheDisplay(in: rect, to: bitmap)
     try! bitmap.representation(using: .png, properties: [:])!.write(
       to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
   }
+  precondition(panel.styleMask.contains(.resizable) && panel.minSize == PanelLayout.minimum)
+  precondition(panel.contentView is NSGlassEffectView && panel.alphaValue == 1)
+  precondition(session.pinned && panel.level == .floating)
+  session.pinned = false
+  precondition(panel.level == .normal && !panel.collectionBehavior.contains(.canJoinAllSpaces))
+  session.pinned = true
+  precondition(panel.level == .floating && panel.collectionBehavior.contains(.canJoinAllSpaces))
   if Connection.local {
     session.beginSetup()
     session.theme = .light
@@ -173,6 +182,26 @@ import SwiftUI
   await render("markdown-dark")
   session.toggleSize()
   await render("markdown-compact")
+  session.transparency = 0
+  await render("solid")
+  session.transparency = 1
+  await render("glass")
+  precondition(panel.alphaValue == 1)
+  session.transparency = VoiceSession.defaultTransparency
+  let larger = NSSize(width: 735, height: 516)
+  panel.setContentSize(larger)
+  panel.delegate?.windowDidEndLiveResize?(
+    Notification(name: NSWindow.didEndLiveResizeNotification, object: panel))
+  precondition(session.expanded)
+  await render("resized", size: larger)
+  session.toggleSize()
+  precondition(
+    panel.frame.width == larger.width && panel.frame.height == PanelLayout.compact.height)
+  session.toggleSize()
+  precondition(panel.frame.size == larger)
+  session.resetWindow()
+  precondition(!session.expanded && panel.frame.size == PanelLayout.compact)
+  print("PASS resizable glass panel, pin toggle, transparency, manual size and reset")
   print(
     "PASS hidden panel, typed and spoken input, acknowledgement, pause, resume, themes, long answers, Markdown and connection loss"
   )

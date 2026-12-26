@@ -12,20 +12,21 @@ import SwiftUI
 // VS Code Modern's neutral surfaces. Blue stays on small interactive details.
 struct Ink {
   let dark: Bool
+  let transparency: Double
   private func tone(_ light: UInt32, _ deep: UInt32) -> Color {
     let rgb = dark ? deep : light
     return Color(
       .sRGB, red: Double((rgb >> 16) & 255) / 255,
       green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
   }
-  var primary: Color { tone(0x3B3B3B, 0xCCCCCC) }
-  var title: Color { tone(0x1F1F1F, 0xE5E5E5) }
-  var detail: Color { tone(0x616161, 0xABABAB) }
+  var primary: Color { tone(0x27282A, 0xE8E9EB) }
+  var title: Color { tone(0x17181A, 0xF6F7F8) }
+  var detail: Color { tone(0x484B50, 0xC2C6CC) }
   var accent: Color { tone(0x005FB8, 0x79B8EC) }
   var signal: Color { tone(0x497398, 0x89ABC7) }
-  var faint: Color { tone(0xE5E5E5, 0x353535) }
+  var faint: Color { primary.opacity(0.13) }
   var wash: Color { tone(0xF8F8F8, 0x1F1F1F) }
-  var bubble: Color { tone(0xE9EDF1, 0x30353A) }
+  var bubble: Color { tone(0xE9EDF1, 0x383F47).opacity(1 - 0.29 * transparency) }
   var field: Color { tone(0xFFFFFF, 0x313131) }
   var border: Color { tone(0xCECECE, 0x454545) }
   var focus: Color { tone(0x005FB8, 0x0078D4) }
@@ -66,12 +67,15 @@ struct VoiceView: View {
   @FocusState private var inputFocused: Bool
   @State private var preferences = false
   @State private var confirmRemoval = false
-  private var ink: Ink { Ink(dark: scheme == .dark) }
+  private var solid: Bool { reduceTransparency || contrast == .increased }
+  private var ink: Ink {
+    Ink(dark: scheme == .dark, transparency: solid ? 0 : session.transparency)
+  }
 
   var body: some View {
     VStack(spacing: 0) {
       header
-      Rectangle().fill(ink.faint).frame(height: 1).padding(.horizontal, 19)
+      Rectangle().fill(ink.faint).frame(height: 0.5).padding(.horizontal, 19)
       if session.configuring {
         KeySetup(session: session, ink: ink)
       } else {
@@ -105,16 +109,19 @@ struct VoiceView: View {
     .foregroundStyle(ink.primary)
     .tint(ink.accent)
     .background {
-      let solid = reduceTransparency || contrast == .increased
-      let base = ink.wash.opacity(solid ? 1 : 0.94)
-      let top = ink.wash.opacity(solid ? 1 : 0.89)
-      RoundedRectangle(cornerRadius: 18).fill(
-        LinearGradient(colors: [top, base, base], startPoint: .top, endPoint: .bottom)
-      )
-      .overlay {
-        RoundedRectangle(cornerRadius: 18).strokeBorder(
-          ink.border.opacity(0.78), lineWidth: 1)
-      }
+      // The NSGlassEffectView behind this layer samples the desktop. Only
+      // vary the neutral backing, never fade the actual text and controls.
+      let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+      shape.fill(ink.wash.opacity(1 - ink.transparency))
+        .overlay {
+          shape.strokeBorder(
+            LinearGradient(
+              colors: [
+                .white.opacity(ink.dark ? 0.32 : 0.78), .white.opacity(0.08),
+                .white.opacity(ink.dark ? 0.13 : 0.46),
+              ], startPoint: .topLeading, endPoint: .bottomTrailing),
+            lineWidth: 0.75)
+        }
     }
     .onChange(of: session.link) { if session.link != .online { preferences = false } }
   }
@@ -141,6 +148,7 @@ struct VoiceView: View {
           Circle().fill(session.connected && !session.dialogue.paused ? ink.focus : ink.detail)
             .frame(width: 6, height: 6)
           Text(session.status).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.detail)
+            .lineLimit(1).help(session.status)
         }.padding(.leading, 4)
         Spacer(minLength: 2)
       }
@@ -162,6 +170,10 @@ struct VoiceView: View {
         tool(
           session.reading ? "speaker.wave.2" : "speaker.slash", session.reading ? "关闭朗读" : "开启朗读",
           highlighted: session.reading, action: session.toggleRead)
+        tool(
+          session.pinned ? "pin.fill" : "pin", session.pinned ? "取消置顶" : "窗口置顶",
+          highlighted: session.pinned
+        ) { session.pinned.toggle() }
         tool("slider.horizontal.3", "设置", highlighted: preferences) {
           preferences.toggle()
         }
@@ -178,10 +190,28 @@ struct VoiceView: View {
 
   private var settings: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("设置").font(.headline)
+      HStack {
+        Text("窗口").font(.headline)
+        Spacer()
+        Button("还原大小与位置") {
+          preferences = false
+          session.resetWindow()
+        }.buttonStyle(.link).font(.callout)
+      }
       Picker("外观", selection: $session.theme) {
         ForEach(VoiceSession.Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }.pickerStyle(.segmented)
+      HStack(spacing: 9) {
+        Text("背景透明度")
+        Slider(value: $session.transparency, in: 0...1, step: 0.05)
+          .accessibilityLabel("背景透明度")
+        Text(ink.transparency.formatted(.percent.precision(.fractionLength(0))))
+          .monospacedDigit().frame(width: 42, alignment: .trailing)
+      }.disabled(solid)
+      if solid {
+        Text("系统已开启降低透明度或增强对比度，窗口使用实色背景。")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
       if Connection.local {
         Divider()
         HStack {
@@ -227,7 +257,7 @@ struct VoiceView: View {
           get: { session.reading }, set: { if $0 != session.reading { session.toggleRead() } }))
       Text(microphoneHint).font(.callout).foregroundStyle(.secondary).fixedSize(
         horizontal: false, vertical: true)
-    }.toggleStyle(.switch).frame(width: 285).padding(18)
+    }.toggleStyle(.switch).frame(width: 302).padding(18)
   }
 
   private var microphoneHint: String {
@@ -301,10 +331,12 @@ struct VoiceView: View {
       }
     }
     .padding(6)
-    .background(ink.field, in: RoundedRectangle(cornerRadius: 11))
+    .background(
+      ink.field.opacity(1 - 0.36 * ink.transparency), in: RoundedRectangle(cornerRadius: 13)
+    )
     .overlay {
-      RoundedRectangle(cornerRadius: 11).strokeBorder(
-        inputFocused ? ink.focus.opacity(0.8) : ink.border, lineWidth: 1
+      RoundedRectangle(cornerRadius: 13).strokeBorder(
+        inputFocused ? ink.focus.opacity(0.8) : ink.faint, lineWidth: 1
       ).allowsHitTesting(false)
     }
 

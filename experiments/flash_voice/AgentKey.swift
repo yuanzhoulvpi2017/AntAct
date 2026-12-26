@@ -4,7 +4,10 @@ import Security
 /// One generic password in the current user's login keychain. No preferences or file fallback.
 enum AgentKey {
   #if KEYCHAIN_TEST
-    private static let service = "com.antact.voice.test." + UUID().uuidString
+    private static let testID =
+      ProcessInfo.processInfo.environment["ANTACT_TEST_ID"]
+      .flatMap(UUID.init(uuidString:)) ?? UUID()
+    private static let service = "com.antact.voice.test." + testID.uuidString
   #else
     private static let service = "com.antact.voice.local.deepseek"
   #endif
