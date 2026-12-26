@@ -194,9 +194,17 @@ struct VoiceView: View {
         "朗读回答",
         isOn: Binding(
           get: { session.reading }, set: { if $0 != session.reading { session.toggleRead() } }))
-      Text("建议佩戴耳机，避免麦克风收进朗读声。").font(.callout).foregroundStyle(.secondary).fixedSize(
+      Text(microphoneHint).font(.callout).foregroundStyle(.secondary).fixedSize(
         horizontal: false, vertical: true)
     }.toggleStyle(.switch).frame(width: 285).padding(18)
+  }
+
+  private var microphoneHint: String {
+    switch session.inputMode {
+    case .processed: return "回声消除已开启，外放时也可以说话。"
+    case .standard: return "普通收音，回声消除不可用。外放时建议戴耳机。"
+    case nil: return "开启聆听时自动尝试消除外放回声。"
+    }
   }
 
   private var divider: some View {

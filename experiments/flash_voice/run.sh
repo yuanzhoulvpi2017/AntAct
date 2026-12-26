@@ -6,7 +6,12 @@ app="$out/AntAct Voice.app"
 bin="$app/Contents/MacOS/AntActVoice"
 mkdir -p "$app/Contents/MacOS"
 options=(-swift-version 5 -parse-as-library -target "$(uname -m)-apple-macosx26.0" -module-cache-path "$out/modules")
-sources=(../screen_caption/Microphone.swift ../accessibility/AXRecorder.swift Dictation.swift Connection.swift Dialogue.swift)
+sources=(../screen_caption/Microphone.swift VoiceInput.swift)
+if [[ "${1:-}" == --check-echo ]]; then
+  swiftc "${options[@]}" "${sources[@]}" EchoCheck.swift -o "$out/check-echo"
+  exec "$out/check-echo"
+fi
+sources+=(Dictation.swift Connection.swift Dialogue.swift)
 export UV_PROJECT_ENVIRONMENT="$out/browser"
 if [[ "${1:-}" != --test && ( ! -x "$out/browser/bin/python" || browser/uv.lock -nt "$out/browser/.installed" || browser/pyproject.toml -nt "$out/browser/.installed" ) ]]; then
   uv sync --project browser --frozen --python 3.11
@@ -32,8 +37,9 @@ if [[ "${1:-}" == --test || "${1:-}" == --test-browser ]]; then
   fi
   exit
 fi
-if [[ ! -x "$bin" || $(find "${sources[@]}" Panel.swift VoiceView.swift Preview.swift browser/driver.py run.sh -newer "$bin" -print -quit) ]]; then
-  swiftc "${options[@]}" "${sources[@]}" Panel.swift VoiceView.swift Preview.swift -o "$bin"
+sources+=(Panel.swift VoiceView.swift Preview.swift)
+if [[ ! -x "$bin" || $(find "${sources[@]}" browser/driver.py run.sh -newer "$bin" -print -quit) ]]; then
+  swiftc "${options[@]}" "${sources[@]}" -o "$bin"
   mkdir -p "$app/Contents/Resources"
   cp browser/driver.py "$app/Contents/Resources/"
   python3 - "$app/Contents/Info.plist" <<'PY'

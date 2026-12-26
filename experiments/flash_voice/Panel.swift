@@ -34,6 +34,7 @@ import SwiftUI
   @Published var dialogue = Dialogue()
   @Published var listening = false
   @Published var micStarting = false
+  @Published var inputMode: VoiceInput.Mode?
   @Published var draft = ""
   @Published var input = ""
   @Published var reading = false
@@ -79,6 +80,7 @@ import SwiftUI
       guard let self else { return }
       self.listening = self.voice.active
       self.micStarting = self.voice.starting
+      self.inputMode = self.voice.inputMode
       if !value.isEmpty { self.inform(value) }
     }
     voice.draft = { [weak self] in self?.draft = $0 }

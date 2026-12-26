@@ -7,6 +7,7 @@ final class Microphone {
     commonFormat: .pcmFormatInt16, sampleRate: 16000,
     channels: 1, interleaved: true)!
   private var converter: AVAudioConverter?
+  private let inputChannel: Int?
   private var samples = Data()
   private var preRoll = Data()
   private var speech = Data()
@@ -23,9 +24,10 @@ final class Microphone {
   var onSegment: ((Data) -> Void)?
   let maxBytes: Int
 
-  init(maxSeconds: Int = 6) {
+  init(maxSeconds: Int = 6, inputChannel: Int? = nil) {
     precondition(maxSeconds > 0)
     maxBytes = 32_000 * maxSeconds
+    self.inputChannel = inputChannel
   }
   // A suffix of a clipped voice command must not become a new command.
   var discardClippedTail = false
@@ -108,7 +110,14 @@ final class Microphone {
 
   func convert(_ src: AVAudioPCMBuffer, onPhrase: (Data) -> Void) throws {
     if converter?.inputFormat != src.format {
-      converter = AVAudioConverter(from: src.format, to: target)
+      let next = AVAudioConverter(from: src.format, to: target)
+      if let inputChannel {
+        guard (0..<Int(src.format.channelCount)).contains(inputChannel) else {
+          throw Failure.invalidFormat
+        }
+        next?.channelMap = [NSNumber(value: inputChannel)]
+      }
+      converter = next
     }
     let count = ceil(Double(src.frameLength) * target.sampleRate / src.format.sampleRate)
     guard let converter,

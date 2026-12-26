@@ -35,7 +35,8 @@ struct FinalQueue {
     var early: String?
     var failed = false
   }
-  private let recorder = AXRecorder()
+  private let recorder = VoiceInput()
+  var inputMode: VoiceInput.Mode? { recorder.mode }
   private var recognizer: SFSpeechRecognizer?
   private var phrases = [Int: Phrase]()
   private var current: Int?
@@ -65,19 +66,23 @@ struct FinalQueue {
       stop("请允许语音识别并启用本机中文听写")
       return
     }
+    let permitted = await AVCaptureDevice.requestAccess(for: .audio)
+    guard token == generation, active else { return }
+    guard permitted else {
+      stop("请允许麦克风访问")
+      return
+    }
     self.recognizer = recognizer
     recorder.onVoiceStart = { [weak self] in self?.begin() }
     recorder.onLivePCM = { [weak self] in self?.append($0, voiced: $1) }
     recorder.onLevel = { [weak self] in self?.level($0) }
-    recorder.onAudio = { [weak self] _, _, end in if end { self?.end() } }
+    recorder.onEnd = { [weak self] in self?.end() }
     recorder.onError = { [weak self] in self?.stop($0) }
-    recorder.onReady = { [weak self] in
+    recorder.onReady = { [weak self] mode in
       self?.starting = false
-      self?.status("")
+      self?.status(mode == .processed ? "" : "回声消除不可用，已切换到普通收音。外放时建议戴耳机")
     }
-    do { try await recorder.start(excluding: 0, withScreen: false) } catch {
-      if active && token == generation { stop(error.localizedDescription) }
-    }
+    recorder.start()
   }
 
   func discard() {

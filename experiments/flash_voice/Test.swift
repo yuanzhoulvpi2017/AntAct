@@ -1,6 +1,72 @@
-import Foundation
+import AVFoundation
 
 @main struct Tests {
+  @MainActor static func testVoiceInput() throws {
+    var requests = [VoiceInput.Mode]()
+    var receivers = [VoiceInput.Receiver]()
+    var stops = 0
+    let input = VoiceInput { mode, receive in
+      requests.append(mode)
+      receivers.append(receive)
+      return { stops += 1 }
+    }
+    var events = [String]()
+    var levels = [Double]()
+    var pcm = Data()
+    input.onVoiceStart = { events.append("start") }
+    input.onLivePCM = { chunk, _ in pcm.append(chunk) }
+    input.onEnd = { events.append("end") }
+    input.onLevel = { levels.append($0) }
+    input.onReady = { events.append($0 == .processed ? "aec" : "raw") }
+    input.onError = { _ in events.append("error") }
+    func buffer(_ level: Float, channels: AVAudioChannelCount = 9) -> AVAudioPCMBuffer {
+      let layout = AVAudioChannelLayout(
+        layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | channels)!
+      let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channelLayout: layout)
+      let result = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800)!
+      result.frameLength = 4800
+      for channel in 1..<Int(channels) {
+        result.floatChannelData![channel].update(repeating: 0.25, count: 4800)
+      }
+      for i in 0..<4800 {
+        result.floatChannelData![0][i] = level * sin(.pi * Float(i) / 60)
+      }
+      return result
+    }
+    input.start()
+    precondition(requests == [.processed] && input.mode == nil)
+    let feed = receivers[0]
+    // Model the output of the voice processor, not the physical echo path.
+    let residual = buffer(0.001)
+    let speech = buffer(0.025)
+    for _ in 0..<12 { feed(.success(residual)) }
+    precondition(events == ["aec"] && (0.0006...0.0008).contains(levels.last!))
+    for _ in 0..<5 { feed(.success(speech)) }
+    precondition(events == ["aec", "start"] && levels.last! > 0.015)
+    for _ in 0..<10 { feed(.success(residual)) }
+    precondition(events == ["aec", "start", "end"] && pcm.count >= 13 * 3200)
+    input.stop()
+    let count = levels.count
+    feed(.success(speech))
+    feed(.failure(.deviceChanged))
+    precondition(input.mode == nil && levels.count == count && stops == 1 && events.last == "end")
+    input.start()
+    receivers[1](.failure(.unavailable))
+    precondition(requests == [.processed, .processed, .standard] && stops == 2)
+    receivers[1](.success(speech))
+    precondition(input.mode == nil)
+    receivers[2](.success(buffer(0.001, channels: 1)))
+    precondition(input.mode == .standard && events.last == "raw")
+    receivers[2](.failure(.deviceChanged))
+    precondition(input.mode == nil && events.last == "error" && stops == 3)
+    input.start()
+    receivers[3](.success(buffer(0.025, channels: 1)))
+    receivers[3](.failure(.unavailable))
+    precondition(input.mode == nil && requests.count == 4 && stops == 4 && events.last == "error")
+    print(
+      "PASS voice capture, post-processing PCM, fallback, stop, stale callbacks and device change")
+  }
+
   static func testTurns() {
     var chat = Dialogue()
     _ = chat.request("say", text: "第一句")
@@ -129,6 +195,7 @@ import Foundation
       try await testBrowser()
       return
     }
+    try testVoiceInput()
     testTurns()
     var q = FinalQueue()
     let first = q.start()
