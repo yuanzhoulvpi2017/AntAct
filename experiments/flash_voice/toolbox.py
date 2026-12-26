@@ -52,19 +52,36 @@ def arithmetic(expression: str) -> str:
 class Tools(MiddlewareBase):
     """Expose actions to one conversational agent. No separate intent model."""
 
+    async def on_model_call(self, agent, input_kwargs, next_handler):
+        # Annotate only the request that sees a new interjection. Preserve the
+        # original UserMsg in AgentScope, and keep quoted text out of system rules.
+        messages = input_kwargs["messages"]
+        if (
+            self.prior_state in {"active", "paused"}
+            and len(messages) >= 3
+            and messages[-1].role == "user"
+            and messages[-2].role == "assistant"
+        ):
+            tail = "".join(block.text for block in messages[-2].get_content_blocks("text"))[-64:]
+            if tail:
+                latest = messages[-1]
+                note = (
+                    f"上次回答已显示到 {json.dumps(tail, ensure_ascii=False)}（仅供定位）。\n"
+                    "请优先处理下面的最新消息。若用户提出新要求，直接按新要求调整，保留未变的条件。"
+                    "只有在用户只是附和或请你继续时，才从断点的下一个字接着讲，不重述已显示的内容。\n"
+                    "用户最新消息：\n"
+                )
+                annotated = latest.model_copy(update={"content": [TextBlock(text=note), *latest.content]})
+                return await next_handler(messages=[*messages[:-1], annotated])
+        return await next_handler()
+
     async def on_system_prompt(self, agent, prompt):
         note = {
-            "active": "上一个回答还在生成时收到了新消息。若对方请你等一等，唯一有效的回应是直接调用 pause_answer()，不要开口回应。",
+            "active": "你正在回答或执行操作时，用户又发来了一条消息。结合整句话判断它是否改变下一步。若有新方向就调整并继续，若只要求暂停等待就调用 pause_answer()。",
             "paused": "上一任务已暂停。要求继续时直接接着完成。若是无关杂音则保持暂停。",
             "playback": "Mac 朗读已暂停。若用户只想继续播放，调用 resume_reading。",
             "idle": "上一轮生成已经结束。注意查看上一次回复里的提问及待确认事项。",
         }[self.prior_state]
-        if self.prior_state in {"active", "paused"}:
-            note += (
-                "若只是附和或要你继续，用户已经看到上条回答的每个字，包括最后的半句话。"
-                "把你这次输出直接拼到断点后，从缺的第一个字开始写，不加开场白，不重写这一段，不重复调用已完成的操作。"
-                "例如讲到「小猫跳上」时有人附和，可直接续写「窗台，望向远方。」。若用户提出新要求则按最新要求处理。"
-            )
         if self.reading and self.prior_state == "idle":
             note += "Mac 正在朗读刚才的回答。只附和时用 listen_silently 保留朗读。"
         return prompt + "\n本轮开始时的状态：" + note
@@ -128,7 +145,7 @@ class Tools(MiddlewareBase):
         return ToolChunk(content=[TextBlock(text=result)], state=ToolResultState.INTERRUPTED)
 
     async def pause_answer(self) -> ToolChunk:
-        """立即暂挂当前对话、保留进度并显示继续按钮。用户要求你停一下、等一等或暂停朗读时必须调用，不再输出文字。"""
+        """当用户只希望暂缓任务或暂停朗读、等待下一次输入时必须调用。保留进度并显示继续按钮。如果同一句给出了新的方向或具体任务，请直接处理它。"""
         playback = self.reading and self.prior_state == "idle"
         return self._stop("hold" if playback else "pause", "已暂停，等待用户继续。")
 

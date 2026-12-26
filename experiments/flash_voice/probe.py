@@ -16,7 +16,7 @@ async def main():
     def content(seq):
         return "".join(e.get("delta", "") for e in events if e["seq"] == seq)
 
-    async def say(seq, text, *, streaming=False, reading=False):
+    async def say(seq, text, *, until_chars=0, reading=False):
         await session.submit(dict(seq=seq, op="say", text=text, reading=reading))
         await session.queue.join()
         assert worker is session.worker
@@ -27,8 +27,8 @@ async def main():
             for msg in worker.state.context
         ), "final text did not reach the same agent"
         async with asyncio.timeout(50):
-            if streaming:
-                while len(content(seq)) < 12:
+            if until_chars:
+                while len(content(seq)) < until_chars:
                     assert not session.job.done(), events[-2:]
                     await asyncio.sleep(0.01)
             else:
@@ -47,9 +47,11 @@ async def main():
         assert "彩虹" in article and "长城" in article and len(article) >= 350
 
         await say(
-            3, "我的行程代号是白鹭，目的地北京。请详细介绍当地十处景点，每个景点讲三句话。", streaming=True
+            3, "我的行程代号是白鹭，目的地北京。请详细介绍当地十处景点，每个景点讲三句话。", until_chars=85
         )
-        await say(4, "嗯，yes yes", streaming=True)
+        await say(4, "嗯嗯，yes yes", until_chars=48)
+        print("Continuation:", content(3)[-36:], "→", content(4)[:36])
+        assert content(4)[:36] not in content(3), "the reply repeated a passage after a backchannel"
         frozen = content(4)
         await say(5, "先停一下")
         assert session.state == "paused" and events[-1].get("kind") == "pause"
