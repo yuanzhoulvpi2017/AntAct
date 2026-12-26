@@ -84,6 +84,13 @@ class Tools(MiddlewareBase):
         }[self.prior_state]
         if self.reading and self.prior_state == "idle":
             note += "Mac 正在朗读刚才的回答。只附和时用 listen_silently 保留朗读。"
+        if self.shared_chrome:
+            note += (
+                "当前使用 Chrome 扩展专用窗口，沿用用户的网站登录状态。只能操作本次扩展创建的标签。"
+                "仅查看用户明确要求的内容。不要输出无关的账号信息。若扩展未连接，提示点击 Chrome 的 AntAct 图标后停止重试。"
+            )
+        else:
+            note += "浏览器使用隔离的临时 Chrome 窗口，不沿用日常浏览器的登录。"
         return prompt + "\n本轮开始时的状态：" + note
 
     def __init__(self, send):
@@ -93,6 +100,7 @@ class Tools(MiddlewareBase):
         self.send = send
         self.active = None
         self.available = False
+        self.shared_chrome = False
         self.serial = 0
         self.waiting = {}
         self.lock = asyncio.Lock()
@@ -195,7 +203,7 @@ class Tools(MiddlewareBase):
                 self.waiting.pop((seq, call), None)
 
     async def browser_open(self, url: str = "about:blank", new_tab: bool = False):
-        """在 Mac 的独立 Chrome 窗口打开公开网页，返回当前快照。仅打开浏览器可传 about:blank。
+        """在 Mac 的 Chrome 专用窗口打开公开网页，返回当前快照。仅打开浏览器可传 about:blank。
         Args:
             url: 完整 HTTP(S) 网址，包含协议。不要臆造查询结果链接。
             new_tab: 是否新建标签。
@@ -258,7 +266,7 @@ class Tools(MiddlewareBase):
         return await self._command("history", "切换历史页", direction=direction)
 
     async def browser_tabs(self, action: Literal["list", "switch", "close"], tab: int = 0):
-        """管理本会话创建的标签，无法操作用户日常浏览器。
+        """只管理本次会话创建的标签，无法接管原有窗口和用户手动打开的标签。
         Args:
             action: list 列出标签，switch 切换，close 关闭。
             tab: 列表中的标签编号，0 表示当前标签。

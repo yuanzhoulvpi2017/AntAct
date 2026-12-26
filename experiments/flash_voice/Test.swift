@@ -63,6 +63,12 @@ import Foundation
         actions.append(tool)
         print("tool", tool)
       }
+      if let kind = msg["kind"] as? String {
+        print("turn", msg["seq"] as? Int ?? 0, kind)
+        if kind != "message" && !(kind == "cancel" && msg["seq"] as? Int == 5) {
+          failed = true
+        }
+      }
       if msg["toolFinished"] as? Bool == true && msg["ok"] as? Bool == true { receipts += 1 }
       if let id = msg["id"] as? Int, msg["approval"] != nil { connection.decide(id, allow: false) }
       state.receive(msg)

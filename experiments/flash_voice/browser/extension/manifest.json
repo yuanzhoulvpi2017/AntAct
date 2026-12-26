@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "AntAct · 专用窗口",
+  "version": "1.0.0",
+  "description": "点击图标连接 AntAct。在当前账号下新建专用窗口，操作范围仅限从这里创建的标签。再点一次即可断开。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuUTZ0VRE7e5GdiS/Lifle5ZAIvGOVh+Kwok4EpcjsQxvoSMFKiuYVwXjfZjzrHj0mb1gehv7m4U16yQJzPlF5WXTx2sK8z2sTsiijwPJ6ZAIW32Ok9SDKZwjf5LJVxwbB/RFe/YWjQ/zodLUzaaM3sOY7fh3UFkHXs5XX9T4ver6I850Wnzy7aFtWS5QkTAOJsBmtGhrdFVwLRWYnMtiVKf0Jnfn58RU6LktatPios42kVIr5rXJVhp8ybXdjU50ts6Ojp413Ye2DNwTrW3ZgIhzOe6nas89D4rn/VKlDN68uhLZjJA0au6K5LSIQKTGImy38xPPsC8w53aa0BHgMwIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "连接 AntAct 并新建专用窗口"
+  },
+  "incognito": "not_allowed"
+}

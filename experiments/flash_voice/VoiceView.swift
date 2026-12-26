@@ -176,6 +176,20 @@ struct VoiceView: View {
         ForEach(VoiceSession.Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }.pickerStyle(.segmented)
       Divider()
+      Picker("浏览器", selection: $session.sharedChrome) {
+        Text("沿用登录").tag(true)
+        Text("临时窗口").tag(false)
+      }.pickerStyle(.segmented).disabled(session.dialogue.busy)
+      if session.sharedChrome {
+        Text("点击 Chrome 里的 AntAct 扩展新建专用窗口。网页内容会发给模型。")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if Connection.extensionPrepared {
+          Button("显示扩展文件夹") {
+            NSWorkspace.shared.activateFileViewerSelecting([Connection.extensionDirectory])
+          }
+        }
+      }
+      Divider()
       Toggle(
         "朗读回答",
         isOn: Binding(

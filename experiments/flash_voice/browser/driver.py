@@ -3,11 +3,14 @@
 import asyncio
 import ipaddress
 import json
+from pathlib import Path
 import socket
 import sys
 from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright, Error as BrowserError
+
+SUPPORT = Path.home() / "Library/Application Support/AntAct/VoiceBridge"
 
 # Share the label extraction between snapshot and dispatch. On Enter a form's
 # submit button can determine the effect even when the field has a neutral name.
@@ -87,6 +90,45 @@ def public_url(url):
         if not address.is_global or address.is_multicast:
             raise ValueError("不允许本机或内网地址")
     return target
+
+
+async def check_approval(name, args, hostname, label, submit, approve):
+    effect = args["effect"]
+    # The model declares the intended effect. Guard obvious protected UI
+    # controls locally too, independently of the user's phrasing.
+    if effect == "ordinary":
+        labels = {label.casefold(), submit.casefold()}
+        if labels & {"发送邮件", "send email"}:
+            effect = "send_email"
+        elif labels & {
+            "发送",
+            "发送消息",
+            "发布",
+            "发帖",
+            "send",
+            "post",
+            "send message",
+        }:
+            effect = "send_message"
+        elif labels & {
+            "删除文件",
+            "保存文件",
+            "覆盖文件",
+            "delete file",
+            "save file",
+            "overwrite",
+        }:
+            effect = "file_change"
+    if effect != "ordinary":
+        if effect not in EFFECTS:
+            raise ValueError("操作类型不明确")
+        detail = f"{EFFECTS[effect]} · {hostname}"
+        if label and label != EFFECTS[effect]:
+            detail += " · " + label[:60]
+        if name == "fill":
+            detail += " · " + args["text"][:120]
+        if not await approve(detail):
+            return {"ok": False, "denied": True, "error": "未获确认，停止本轮操作"}
 
 
 class Window:
@@ -204,7 +246,6 @@ class Window:
         node, _, url, item = entry
         if await node.evaluate(SENSITIVE):
             raise ValueError("敏感或失效的控件，不能操作")
-        effect = args["effect"]
         label = item["label"]
         enter = (name == "fill" and args.get("enter") is True) or (
             name == "press" and args.get("key") == "Enter"
@@ -212,41 +253,11 @@ class Window:
         target = await node.evaluate(TARGET, enter)
         if target["label"] != label:
             raise ValueError("控件已变化，请重新读取网页")
-        # The model declares the intended effect. Guard obvious protected UI
-        # controls locally too, independently of the user's phrasing.
-        if effect == "ordinary":
-            labels = {label.casefold(), target["submit"].casefold()}
-            if labels & {"发送邮件", "send email"}:
-                effect = "send_email"
-            elif labels & {
-                "发送",
-                "发送消息",
-                "发布",
-                "发帖",
-                "send",
-                "post",
-                "send message",
-            }:
-                effect = "send_message"
-            elif labels & {
-                "删除文件",
-                "保存文件",
-                "覆盖文件",
-                "delete file",
-                "save file",
-                "overwrite",
-            }:
-                effect = "file_change"
-        if effect != "ordinary":
-            if effect not in EFFECTS:
-                raise ValueError("操作类型不明确")
-            detail = f"{EFFECTS[effect]} · {public_url(url).hostname}"
-            if label and label != EFFECTS[effect]:
-                detail += " · " + label[:60]
-            if name == "fill":
-                detail += " · " + args["text"][:120]
-            if not await approve(detail):
-                return {"ok": False, "denied": True, "error": "未获确认，停止本轮操作"}
+        denied = await check_approval(
+            name, args, public_url(url).hostname, label, target["submit"], approve
+        )
+        if denied:
+            return denied
 
         async def changed():
             return (
@@ -398,5 +409,78 @@ class Driver:
             await self.window.close()
 
 
+class SharedWindow:
+    """User-initiated Chrome extension connection. No access to the Chrome profile."""
+
+    def __init__(self, root=SUPPORT):
+        self.path = root / "voice.sock"
+        self.reader = self.writer = None
+        self.serial = 0
+
+    async def exchange(self, op, **values):
+        if self.writer is None:
+            try:
+                self.reader, self.writer = await asyncio.open_unix_connection(str(self.path), limit=512_000)
+            except OSError as exc:
+                raise ValueError(
+                    "请点击日常 Chrome 的 AntAct 扩展图标连接，再继续。不会切换到其他浏览器。"
+                ) from exc
+        self.serial += 1
+        token = self.serial
+        try:
+            self.send(dict(id=token, op=op, **values))
+            async with asyncio.timeout(17):
+                while raw := await self.reader.readline():
+                    reply = json.loads(raw)
+                    if reply.get("id") == token:
+                        if "error" in reply:
+                            raise ValueError(reply["error"])
+                        return reply["data"]
+            raise ConnectionError()
+        except (asyncio.CancelledError, TimeoutError):
+            try:
+                self.send(dict(id=token, op="abort"))
+            except OSError:
+                pass
+            raise
+        except OSError as exc:
+            await self.close()
+            raise ValueError("专用窗口已断开或已被占用。请检查扩展连接。") from exc
+
+    def send(self, msg):
+        self.writer.write(json.dumps(msg, ensure_ascii=False).encode() + b"\n")
+
+    async def run(self, name, args, approve):
+        if name not in {"open", "read", "click", "fill", "press", "scroll", "history", "tabs"}:
+            raise ValueError("没有此浏览器操作")
+        if name == "open" and args["url"] != "about:blank":
+            public_url(args["url"])
+        if name in {"click", "fill", "press"}:
+            if name == "press" and args.get("key") not in KEYS:
+                raise ValueError("不支持的按键")
+            if name == "fill" and (
+                not isinstance(args.get("text"), str)
+                or len(args["text"]) > 3000
+                or not isinstance(args.get("enter"), bool)
+            ):
+                raise ValueError("填写内容无效")
+            # Don't hand over text to the page until the local prompt is resolved.
+            target = await self.exchange(
+                "prepare", name=name, args={k: v for k, v in args.items() if k != "text"}
+            )
+            denied = await check_approval(
+                name, args, target["hostname"], target["label"], target["submit"], approve
+            )
+            if denied:
+                return denied
+            return await self.exchange("run", name=name, args=args, ticket=target["ticket"])
+        return await self.exchange("run", name=name, args=args)
+
+    async def close(self):
+        if self.writer:
+            self.writer.close()
+            self.reader = self.writer = None
+
+
 if __name__ == "__main__":
-    asyncio.run(Driver(Window()).listen())
+    asyncio.run(Driver(SharedWindow() if "--shared" in sys.argv else Window()).listen())

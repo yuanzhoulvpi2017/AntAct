@@ -12,6 +12,14 @@ if [[ "${1:-}" != --test && ( ! -x "$out/browser/bin/python" || browser/uv.lock 
   uv sync --project browser --frozen --python 3.11
   touch "$out/browser/.installed"
 fi
+if [[ "${1:-}" == --install-extension ]]; then
+  exec "$out/browser/bin/python" browser/install.py
+fi
+if [[ "${1:-}" == --test-extension ]]; then
+  export PLAYWRIGHT_BROWSERS_PATH="$out/test-browsers"
+  "$out/browser/bin/python" -m playwright install chromium --no-shell --no-remove
+  exec "$out/browser/bin/python" browser/test_shared.py
+fi
 if [[ "${1:-}" == --test || "${1:-}" == --test-browser ]]; then
   swiftc "${options[@]}" ../screen_caption/{Microphone,TestMicrophone}.swift -o "$out/test-mic"
   "$out/test-mic"

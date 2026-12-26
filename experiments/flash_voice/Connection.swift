@@ -82,6 +82,25 @@ typealias Packet = [String: Any]
 /// SSH carries model events and tool receipts. Chrome is a separate, local
 /// child process. Neither side gets an arbitrary executable or script parameter.
 @MainActor final class Connection {
+  static var extensionDirectory: URL {
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+      "Library/Application Support/AntAct/VoiceBridge/Extension")
+  }
+
+  static var extensionPrepared: Bool {
+    FileManager.default.isReadableFile(
+      atPath: extensionDirectory.appendingPathComponent("manifest.json").path)
+  }
+
+  var sharedChrome = false {
+    didSet {
+      if sharedChrome != oldValue {
+        abort()
+        chrome.close(graceful: true)
+        if ssh.running { announceBrowser() }
+      }
+    }
+  }
   private let ssh = JSONPipe()
   private let chrome = JSONPipe()
   private var active: Int?
@@ -132,7 +151,11 @@ typealias Packet = [String: Any]
         "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o",
         "ServerAliveCountMax=2", "ubuntu", "cd ~/project/AntAct-flash && exec bash worker.sh",
       ])
-    ssh.send(["op": "hello", "browser": browserPrepared])
+    announceBrowser()
+  }
+
+  private func announceBrowser() {
+    ssh.send(["op": "hello", "browser": browserPrepared, "sharedChrome": sharedChrome])
   }
 
   private func abort() {
@@ -183,7 +206,9 @@ typealias Packet = [String: Any]
       guard seq == active, pending == nil else { return }
       pending = id
       receive(["seq": seq, "tool": msg["tool"] as? String ?? "浏览网页"])
-      if !chrome.running { chrome.open(python, ["-I", "-u", driver.path]) }
+      if !chrome.running {
+        chrome.open(python, ["-I", "-u", driver.path] + (sharedChrome ? ["--shared"] : []))
+      }
       guard pending == id else { return }
       chrome.send([
         "op": "run", "seq": seq, "id": id, "name": call["name"] as? String ?? "",
@@ -214,6 +239,9 @@ typealias Packet = [String: Any]
     } else if let result = msg["result"] as? Packet {
       pending = nil
       awaitingApproval = false
+      if sharedChrome, let error = result["error"] as? String, result["ok"] as? Bool == false {
+        receive(["seq": seq, "notice": error])
+      }
       receive(["seq": seq, "toolFinished": true, "ok": result["ok"] as? Bool ?? false])
       ssh.send(["op": "tool_result", "seq": seq, "id": id, "result": result])
     }

@@ -16,6 +16,12 @@ import SwiftUI
     }
   }
   private let defaults: UserDefaults?
+  @Published var sharedChrome: Bool {
+    didSet {
+      defaults?.set(sharedChrome, forKey: "sharedChrome")
+      connection.sharedChrome = sharedChrome
+    }
+  }
   @Published var theme: Theme {
     didSet {
       defaults?.set(theme.rawValue, forKey: "theme")
@@ -62,9 +68,11 @@ import SwiftUI
 
   init(defaults: UserDefaults?) {
     self.defaults = defaults
+    sharedChrome = defaults?.object(forKey: "sharedChrome") as? Bool ?? Connection.extensionPrepared
     let saved = defaults?.string(forKey: "theme") ?? ""
     theme = Theme(rawValue: saved) ?? ["浅色": Theme.light, "深色": .dark][saved] ?? .system
     super.init()
+    connection.sharedChrome = sharedChrome
     speaker.delegate = self
     voice.level = { [weak self] in self?.meter.push($0) }
     voice.status = { [weak self] value in
