@@ -118,7 +118,7 @@ struct SkyfallProbe {
                                  libOverride: runtime.appendingPathComponent("liblitert-lm.dylib"),
                                  dispatchOverride: runtime, speculativeDecoding: false)
         if args[2] == "--panel" {
-            PreviewPanel.launch(model)
+            PilotPanel.launch(model)
             return
         }
         let load = try model.ensureReady()

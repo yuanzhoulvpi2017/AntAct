@@ -29,12 +29,20 @@ for module in SkyfallLiteRT SkyfallCore; do
     -module-name "$module" -emit-module-path "$out/$module.swiftmodule" -o "$out/lib$module.a" "${sources[@]}"
 done
 swiftc -swift-version 5 "${common[@]}" -L "$out" -lSkyfallCore -lSkyfallLiteRT \
-  ../accessibility/AXCatalog.swift Probe.swift PreviewPanel.swift -o "$out/probe"
+  ../accessibility/AXCatalog.swift ../accessibility/AXRecorder.swift ../screen_caption/Microphone.swift \
+  Probe.swift Pilot.swift Desktop.swift Voice.swift PilotPanel.swift -o "$out/probe"
 swiftc -swift-version 5 -D TEST_PROBE "${common[@]}" -L "$out" -lSkyfallCore -lSkyfallLiteRT \
   ../accessibility/AXCatalog.swift Probe.swift TestProbe.swift -o "$out/test-probe"
 "$out/test-probe"
+swiftc -swift-version 5 -D TEST_PROBE "${common[@]}" -L "$out" -lSkyfallCore -lSkyfallLiteRT \
+  ../accessibility/AXCatalog.swift Probe.swift Pilot.swift Desktop.swift TestPilot.swift -o "$out/test-pilot"
+"$out/test-pilot"
+swiftc -swift-version 5 "${common[@]}" ../accessibility/AXCatalog.swift ../accessibility/TestAXCatalog.swift -o "$out/test-ax"
+"$out/test-ax"
+swiftc -swift-version 5 "${common[@]}" ../screen_caption/Microphone.swift ../screen_caption/TestMicrophone.swift -o "$out/test-mic"
+"$out/test-mic"
 source ./model.sh
-app="$out/AntAct Skyfall.app"
+app="$out/AntAct Pilot.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$out/probe" "$app/Contents/MacOS/AntActSkyfall"
 python3 - "$app/Contents/Info.plist" "${model#"$HOME"/}" <<'PY'
@@ -42,8 +50,10 @@ import plistlib, sys
 
 with open(sys.argv[1], "wb") as stream:
     plistlib.dump(dict(
-        CFBundleName="AntAct Skyfall",
-        CFBundleIdentifier="com.antact.skyfall.preview",
+        CFBundleName="AntAct Pilot",
+        CFBundleIdentifier="com.antact.skyfall.pilot",
+        NSMicrophoneUsageDescription="AntAct 在聆听时使用麦克风检测插话并转写指令。",
+        NSSpeechRecognitionUsageDescription="AntAct 仅使用本机中文语音识别，将语音转为任务指令。",
         CFBundleExecutable="AntActSkyfall",
         CFBundlePackageType="APPL",
         CFBundleVersion="1",

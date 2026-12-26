@@ -128,11 +128,6 @@ async def main():
         )
     )
     try:
-        if "--observer" in sys.argv:
-            from observer import serve
-
-            await serve(engine, load_silero_vad(), check_speech, send)
-            return
         if "--calculator" in sys.argv:
             from calculator import serve
 

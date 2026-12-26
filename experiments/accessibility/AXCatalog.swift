@@ -128,7 +128,7 @@ final class AXCatalog {
     let hints: [String]
     var usesReturn = false
   }
-  // Shared only within one Mac session. Never send editor values or AX handles to B.
+  // Session-local. Keep field values and AX handles out of model prompts.
   final class RecentInput {
     fileprivate var field: (node: AXUIElement, window: AXUIElement, value: String, time: TimeInterval)?
     func clear() { field = nil }
@@ -351,7 +351,7 @@ final class AXCatalog {
     return effect
   }
 
-  // B interprets the step in context. Independently check explicit AX actions
+  // Independently check explicit AX actions
   // locally, without inspecting the user's words, search query or draft text.
   static func confirmation(_ plan: Plan, declared: Effect, controls: [String: Control],
                            document: Bool, finder: Bool) -> Effect {
@@ -483,6 +483,9 @@ final class AXCatalog {
         var row: [String: Any] = ["id": id, "role": role, "label": control.label, "actions": control.actions]
         if !control.subrole.isEmpty { row["subrole"] = control.subrole }
         if control.usesReturn { row["confirm_via"] = "return" }
+        if control.actions.contains("confirm"), attr(node, "AXFocused") as? Bool == true {
+          row["focused"] = true
+        }
         if let parent { row["parent"] = parent }
         if let selected = attr(node, "AXSelected") as? Bool { row["selected"] = selected }
         if Direction.allCases.contains(where: { control.actions.contains($0.action) }),
@@ -525,10 +528,12 @@ final class AXCatalog {
       }
     }
     try check(window)
-    return ["app": window.app.localizedName ?? "", "controls": rows, "truncated": truncated]
+    return ["app": window.app.localizedName ?? "", "controls": rows, "truncated": truncated,
+            "title": attr(window.window, "AXTitle") as? String ?? ""]
   }
 
-  func capture(includeApps: Bool = true, expectedPID: pid_t? = nil, inventory: [InstalledApp]? = nil) throws -> [String: Any] {
+  func capture(includeApps: Bool = true, expectedPID: pid_t? = nil, inventory: [InstalledApp]? = nil,
+               allowEmptyWindow: Bool = false) throws -> [String: Any] {
     revision += 1
     proposed = nil
     elements.removeAll()
@@ -552,8 +557,21 @@ final class AXCatalog {
       }
       return ["apps": apps.map(\.title).sorted()]
     }
+    if allowEmptyWindow && target == nil { return ["controls": []] }
     guard let target else { throw Failure("没有可读取的前台窗口") }
     return try scan(target)
+  }
+
+  func checkSnapshot() throws {
+    guard !shouldStop(), let origin, !origin.isTerminated,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.processIdentifier
+    else { throw Failure("前台应用已变化") }
+    if let target { try check(target) }
+    else if front(origin) != nil { throw Failure("前台窗口已变化") }
+  }
+
+  func loadInventory(_ inventory: [InstalledApp]) {
+    apps = inventory
   }
 
   private func resolve(_ id: String, _ action: String) throws -> Element {

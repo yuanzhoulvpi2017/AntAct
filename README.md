@@ -6,7 +6,16 @@
 >
 > 不用等到句号。
 
-本分支可以在 Apple Silicon Mac 上试用 [Skyfall CoreAI 本地预览](experiments/skyfall/README.md)。首次运行执行 `bash experiments/skyfall/setup.sh`，随后用 `bash experiments/skyfall/run.sh` 打开浮窗。模型只建议下一步，不执行桌面操作。
+本分支已经切换到 [AntAct Pilot](experiments/skyfall/README.md)。一个本地 Skyfall 模型持有当前任务，读取界面、选择操作、检查结果。支持文字、中文语音、暂停、改口和只读提问。安装后默认在模拟桌面演练。
+
+```bash
+bash experiments/skyfall/setup.sh
+bash experiments/skyfall/run.sh
+```
+
+[参考 AnyDive 的设计与差异](experiments/skyfall/AnyDive.md) · [实测记录](experiments/skyfall/results/practice.txt)
+
+## 早期研究目标
 
 「帮我用浏览器打开 B 站，搜一下周杰伦的……等一下，换成林俊杰的演唱会。」
 
@@ -14,7 +23,7 @@
 
 **AntAct 研究的是，指令尚未完整时，哪些动作已经可以开始，哪些必须等，以及新信息到来后如何只撤掉失效的部分。**
 
-目前处于架构设计和文献调研阶段。本分支包含 [vLLM 原生 StreamingInput 实验](experiments/streaming_input/README.md)，用于验证多模态输入与文本输出能否重叠。下面的时间线是目标体验，尚无完整的浏览器执行版本或端到端实测成绩。
+早期研究包含 [vLLM 原生 StreamingInput 实验](experiments/streaming_input/README.md)，用于验证多模态输入与文本输出能否重叠。下面的时间线是目标体验，尚无完整的浏览器执行版本或端到端实测成绩。
 
 ## 第一个场景
 
@@ -49,6 +58,6 @@
 
 建议先读 01 和 02，再对照 03 中的实验设计评估方案。
 
-## 当前范围
+## 早期研究范围
 
-先用可控网页和可回放的中文指令研究提前执行、临时改口和停止。开放网页、真实账号、跨应用控制、原生音视频模型都留作后续研究。模型、编程语言和浏览器驱动尚未选定。本文档没有承诺与 Skydive 相同的速度或能力。
+先用可控网页和可回放的中文指令研究提前执行、临时改口和停止。开放网页、真实账号、跨应用控制、原生音视频模型都留作后续研究。本文档没有承诺与 Skydive 相同的速度或能力。

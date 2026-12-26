@@ -1,6 +1,6 @@
-# 在 Mac 上试用 Skyfall CoreAI
+# AntAct Pilot · 单模型桌面控制
 
-这是 AntAct 的本机单步决策实验。模型根据指令和可选的辅助功能控件列表提出下一步，浮窗只展示建议。它没有执行工具，不会点击、键入、提交表单或启动应用。默认也不打开麦克风、截屏、连接 Ubuntu 或调用云端模型。
+Swift 浮窗、中文听写和 Skyfall 推理都在 Mac 运行。新入口不再启动 Agent A、Agent B、AgentScope、SSH 或 DeepSeek。实现参考 [AnyDive 的 Pilot 调度、打断和执行回执](AnyDive.md)。
 
 ## 运行
 
@@ -13,15 +13,25 @@ bash experiments/skyfall/run.sh
 
 初次安装下载约 3.19 GB 权重。第一次推理还会在本机编译 Core AI 图。安装脚本将依赖和可执行文件放在被 Git 忽略的 `.tools/skyfall/`，权重和编译缓存放在 `~/Library/Caches/AntAct/skyfall/`。可用 `bash experiments/skyfall/setup.sh --build-only` 只编译并运行无权重的适配层测试。Mac 端只用 Python 标准库取出两个动态库并校验 SHA-256，无需修改仓库的 Linux vLLM 环境。
 
-也可直接打开 `.tools/skyfall/AntAct Skyfall.app`。这个本地构建的应用依赖同目录下的推理库。浮窗有三种输入模式。
+也可直接打开 `.tools/skyfall/AntAct Pilot.app`，应用依赖同目录下的推理库。首次编译模型可能需要几十秒。
 
-- **示例界面**使用模拟的 Chrome 控件。输入「点击重新加载按钮」观察控件编号与复核结论，或者试「输入芒果TV」「按回车键」。
-- **前台控件**只在提交时调用 AntAct 的 `AXCatalog.capture`。需要 macOS 辅助功能权限。先切到目标应用，再回到非激活式浮窗输入。普通文本框的现有内容不会作为字段值加入提示，页面可见文字仍可能包含隐私。整个推理过程留在本机。
-- **仅文字**不附带控件，可用于观察模型如何理解「打开计算器」等请求。
+- **演练**是启动默认值。点击运行，在离线模拟桌面试「打开浏览器，然后搜索芒果TV」。执行中可输入「改成西瓜视频」。这两条用例都由同一份本地模型驱动。模拟器只实现打开应用和浏览器的少数控件。
+- **预览**在提交时读取真实前台应用的辅助功能控件，展示下一步。**控制**会实际操作 Mac，识别到文件修改、删除、发送社交信息或邮件时需要确认。模型和控件识别可能判断错误。用无敏感内容的窗口测试。模式切换会取消当前任务并停止聆听。
+- **只问**强制只读，回答后保留暂停中的任务。点击继续会重新读取窗口。检测到开口、编辑指令或按暂停会阻止旧指令继续派发。Esc 暂停，一秒内双按取消，系统全局按键监听需相应权限。已执行的部分不会撤回。
+- **开始聆听**需要系统麦克风、语音识别权限及可用的中文本机听写。默认关闭。语音分段只在本机内存处理。**看窗口**可选，需要屏幕录制权限。仅在观察时生成项目 `temp/` 里的临时窗口图片，当轮使用后清除。浮窗退出即丢弃任务历史。
+- 预览与控制需要在系统设置的隐私与安全性中允许 AntAct Pilot 使用辅助功能。本机临时签名重建后，macOS 可能要求重新授权。
 
-每次提交独立处理，不保留对话、任务计划或输入历史。动作得分是候选动作之间的相对分数。复核由同一个模型完成，不能证明点击后页面会发生什么。
+## 离线回归
 
-## 命令行
+```bash
+bash experiments/skyfall/run.sh --practice
+```
+
+[两轮实测](results/practice.txt)使用真实权重、模拟窗口和文字指令。第一轮仅提交一次。第二轮在打开浏览器后插入更正，只提交了新目标。构建脚本还会运行无需模型的打断、确认、只读、重试、过期结果、AX 和麦克风分段测试。
+
+## 只读单步模型探针
+
+以下命令单独测试原始模型接口，不进入多步 Pilot。结果和耗时不能当作完整桌面任务指标。
 
 ```bash
 bash experiments/skyfall/run.sh '打开计算器'
@@ -41,7 +51,7 @@ EOF
 
 `target_id` 对应传入的原始控件编号，只在该次快照有效。控件候选按原顺序保留，最多 51 项并限制描述总字节数。`limited=true` 表示列表被截断或过滤。图片位置按左上角原点、横纵各 0 到 1000 的归一化坐标输出。所有输出均为数据，禁止直接当作命令执行。
 
-## 本机结果
+## 单步探针结果
 
 2026-12-26 在 M3 Pro、18 GiB、macOS 27.2.1、Xcode 27.3 上测试 v1.1 的 4K 权重。输入全部来自模拟控件或离屏绘图。两轮文字测试的动作、参数、目标与复核结论一致。
 
@@ -52,7 +62,7 @@ EOF
 
 [首次启动](results/bench.jsonl)加载 38.50 秒，第一条指令另用 5.16 秒。[缓存复测](results/warm.jsonl)加载 4.27 秒，第一条指令另用 0.89 秒。每轮 28 条指令的推理中位数分别为 213 ms 和 185 ms，包含复合请求，不含加载、采集、语音或执行。[图像定位](results/vision.jsonl)命中 6/6，单目标中位数 953 ms。样本小，不能据此推断实际任务完成率。
 
-独立浮窗首次启动时单独编译，加载耗时 43.83 秒。在「示例界面」中，首条「点击重新加载按钮」用时 3.93 秒，选中 `n1_3`。第二条「按回车键」用时 294 ms，得到 `press return`。
+早期只读浮窗首次启动时单独编译，加载耗时 43.83 秒。在「示例界面」中，首条「点击重新加载按钮」用时 3.93 秒，选中 `n1_3`。第二条「按回车键」用时 294 ms，得到 `press return`。
 
 命令行中「输入芒果TV」得到 `type 芒果TV`。同一界面下，英文 `Press Return` 却选了「返回」按钮，自我复核仍通过。「打开浏览器，然后搜索芒果TV」只得到打开 Safari 的建议。「先去千岛湖再去黄山」选中了重新排序的控件，但单击无法表达拖放方向和终点。
 
@@ -70,6 +80,4 @@ python3 experiments/skyfall/vision.py
 
 ## 版本与边界
 
-使用 [KamilPyc 的 Skyfall v1.1 模型卡](https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai/tree/d9c57cd7dd6d25de8211c2bbda9d109dbd7aa6ef) 和 [上游 Swift 推理库](https://github.com/PycKamil/skyfall/tree/04da3e61e0dccfdb36538f21469e06a00a274afe/swift/Sources)。这是社区微调的 Gemma 4 E2B。上游指定文本解码使用 NPU、视觉使用 GPU。实验调用原有模型接口和提示词，绕开上游应用的指令规则、快捷操作和多步执行策略。依赖版本及校验值见 [runtime.lock](https://github.com/PycKamil/skyfall/blob/04da3e61e0dccfdb36538f21469e06a00a274afe/config/runtime.lock)。
-
-本分支从 `6678a4d` 切出。旧 A/B 启动脚本与本实验相互独立。若要继续接入语音和执行层，应先单独评价听写、动作参数与任务完成率，再让本机执行层校验目标、焦点和操作权限。
+使用 [KamilPyc 的 Skyfall v1.1 模型卡](https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai/tree/d9c57cd7dd6d25de8211c2bbda9d109dbd7aa6ef) 和 [上游 Swift 推理库](https://github.com/PycKamil/skyfall/tree/04da3e61e0dccfdb36538f21469e06a00a274afe/swift/Sources)。这是社区微调的 Gemma 4 E2B。上游指定文本解码使用 NPU、视觉使用 GPU。单步探针调用原有模型接口和提示词，绕开上游应用的指令规则、快捷操作和多步执行策略。依赖版本及校验值见 [runtime.lock](https://github.com/PycKamil/skyfall/blob/04da3e61e0dccfdb36538f21469e06a00a274afe/config/runtime.lock)。
