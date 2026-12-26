@@ -65,36 +65,41 @@ struct VoiceView: View {
   @Environment(\.colorSchemeContrast) private var contrast
   @FocusState private var inputFocused: Bool
   @State private var preferences = false
+  @State private var confirmRemoval = false
   private var ink: Ink { Ink(dark: scheme == .dark) }
 
   var body: some View {
     VStack(spacing: 0) {
       header
       Rectangle().fill(ink.faint).frame(height: 1).padding(.horizontal, 19)
-      if session.dialogue.turns.isEmpty {
-        Welcome(
-          ink: ink, listening: session.listening, meter: session.meter,
-          offline: session.link == .offline)
+      if session.configuring {
+        KeySetup(session: session, ink: ink)
       } else {
-        ConversationView(dialogue: session.dialogue, ink: ink)
-      }
-      if let approval = session.dialogue.approval {
-        HStack(spacing: 10) {
-          Text(verbatim: approval.prompt).lineLimit(2).font(.system(size: 13, weight: .medium))
-            .frame(maxWidth: .infinity, alignment: .leading).help(approval.prompt)
-          Button("拒绝") { session.decide(approval.id, allow: false) }
-          Button("确认执行") { session.decide(approval.id, allow: true) }.buttonStyle(
-            .borderedProminent)
+        if session.dialogue.turns.isEmpty {
+          Welcome(
+            ink: ink, listening: session.listening, meter: session.meter,
+            offline: session.link == .offline)
+        } else {
+          ConversationView(dialogue: session.dialogue, ink: ink)
         }
-        .padding(.horizontal, 18).padding(.bottom, 8)
-      } else if session.link == .offline && !session.dialogue.turns.isEmpty {
-        info("连接中断，重连会开始新对话", symbol: "wifi.slash")
-      } else if let error = session.dialogue.lastError {
-        info(error, symbol: "exclamationmark.circle")
-      } else if let notice = session.notice {
-        info(notice, symbol: "info.circle")
+        if let approval = session.dialogue.approval {
+          HStack(spacing: 10) {
+            Text(verbatim: approval.prompt).lineLimit(2).font(.system(size: 13, weight: .medium))
+              .frame(maxWidth: .infinity, alignment: .leading).help(approval.prompt)
+            Button("拒绝") { session.decide(approval.id, allow: false) }
+            Button("确认执行") { session.decide(approval.id, allow: true) }.buttonStyle(
+              .borderedProminent)
+          }
+          .padding(.horizontal, 18).padding(.bottom, 8)
+        } else if session.link == .offline && !session.dialogue.turns.isEmpty {
+          info("连接中断，重连会开始新对话", symbol: "wifi.slash")
+        } else if let error = session.dialogue.lastError {
+          info(error, symbol: "exclamationmark.circle")
+        } else if let notice = session.notice {
+          info(notice, symbol: "info.circle")
+        }
+        composer.padding(.horizontal, 13).padding(.bottom, 10)
       }
-      composer.padding(.horizontal, 13).padding(.bottom, 10)
     }
     .font(.system(size: 14))
     .foregroundStyle(ink.primary)
@@ -142,29 +147,31 @@ struct VoiceView: View {
       .frame(maxHeight: .infinity)
       .contentShape(Rectangle())
       .gesture(WindowDragGesture())
-      if session.canInterrupt {
-        let resume = session.dialogue.paused
-        Button(action: session.togglePause) {
-          Label(resume ? "继续" : "暂停", systemImage: resume ? "play.fill" : "pause.fill")
-            .font(.system(size: 12, weight: .semibold)).foregroundStyle(ink.accent)
-            .padding(.horizontal, 9).frame(height: 26)
-            .background(ink.listening, in: RoundedRectangle(cornerRadius: 6))
-        }.buttonStyle(ToolStyle()).help(resume ? "继续回答" : "暂停回答")
-        tool("stop.fill", "取消本轮", action: session.cancel)
+      if !session.configuring {
+        if session.canInterrupt {
+          let resume = session.dialogue.paused
+          Button(action: session.togglePause) {
+            Label(resume ? "继续" : "暂停", systemImage: resume ? "play.fill" : "pause.fill")
+              .font(.system(size: 12, weight: .semibold)).foregroundStyle(ink.accent)
+              .padding(.horizontal, 9).frame(height: 26)
+              .background(ink.listening, in: RoundedRectangle(cornerRadius: 6))
+          }.buttonStyle(ToolStyle()).help(resume ? "继续回答" : "暂停回答")
+          tool("stop.fill", "取消本轮", action: session.cancel)
+          divider
+        }
+        tool(
+          session.reading ? "speaker.wave.2" : "speaker.slash", session.reading ? "关闭朗读" : "开启朗读",
+          highlighted: session.reading, action: session.toggleRead)
+        tool("slider.horizontal.3", "设置", highlighted: preferences) {
+          preferences.toggle()
+        }
+        .popover(isPresented: $preferences, arrowEdge: .bottom) { settings }
+        tool(
+          session.expanded
+            ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+          session.expanded ? "收起对话" : "展开对话", action: session.toggleSize)
         divider
       }
-      tool(
-        session.reading ? "speaker.wave.2" : "speaker.slash", session.reading ? "关闭朗读" : "开启朗读",
-        highlighted: session.reading, action: session.toggleRead)
-      tool("slider.horizontal.3", "设置", highlighted: preferences) {
-        preferences.toggle()
-      }
-      .popover(isPresented: $preferences, arrowEdge: .bottom) { settings }
-      tool(
-        session.expanded
-          ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-        session.expanded ? "收起对话" : "展开对话", action: session.toggleSize)
-      divider
       tool("xmark", "结束对话并退出") { NSApp.terminate(nil) }
     }.padding(.leading, 18).padding(.trailing, 13).frame(height: 44)
   }
@@ -175,6 +182,25 @@ struct VoiceView: View {
       Picker("外观", selection: $session.theme) {
         ForEach(VoiceSession.Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }.pickerStyle(.segmented)
+      if Connection.local {
+        Divider()
+        HStack {
+          Text("DeepSeek Flash")
+          Spacer()
+          Button("更换 Key") {
+            preferences = false
+            session.beginSetup()
+          }
+          Button("移除", role: .destructive) { confirmRemoval = true }
+            .confirmationDialog("从钥匙串移除密钥并结束本次对话？", isPresented: $confirmRemoval) {
+              Button("移除密钥", role: .destructive) {
+                preferences = false
+                session.removeKey()
+              }
+              Button("取消", role: .cancel) {}
+            }
+        }.disabled(session.dialogue.busy || session.link == .connecting)
+      }
       Divider()
       Picker("浏览器", selection: $session.sharedChrome) {
         Text("沿用登录").tag(true)
@@ -183,7 +209,12 @@ struct VoiceView: View {
       if session.sharedChrome {
         Text("点击 Chrome 里的 AntAct 扩展新建专用窗口。网页内容会发给模型。")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if Connection.extensionPrepared {
+        if Connection.local {
+          Text("先准备扩展，再到 chrome://extensions 打开开发者模式，加载所选文件夹。")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Button(session.extensionReady ? "更新并显示扩展" : "准备并显示扩展", action: session.prepareExtension)
+            .disabled(session.installingExtension || session.dialogue.busy)
+        } else if session.extensionReady {
           Button("显示扩展文件夹") {
             NSWorkspace.shared.activateFileViewerSelecting([Connection.extensionDirectory])
           }
@@ -279,6 +310,43 @@ struct VoiceView: View {
 
   }
 
+}
+
+private struct KeySetup: View {
+  @ObservedObject var session: VoiceSession
+  let ink: Ink
+  @State private var key = ""
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Image(systemName: "key").foregroundStyle(ink.accent)
+        Text("连接 DeepSeek Flash").font(.system(size: 16, weight: .semibold))
+        Spacer()
+        if session.connected {
+          Button("取消") { session.configuring = false }.buttonStyle(.link)
+        }
+      }
+      Text("听写和助手在本机运行，密钥保存在 Mac 钥匙串。\n对话和工具结果会发给 DeepSeek，按你的账户计费。")
+        .font(.system(size: 13)).foregroundStyle(ink.detail).fixedSize(
+          horizontal: false, vertical: true)
+      HStack(spacing: 10) {
+        SecureField("输入 DeepSeek API Key", text: $key)
+          .textFieldStyle(.plain).padding(.horizontal, 11).frame(height: 36)
+          .background(ink.field, in: RoundedRectangle(cornerRadius: 8))
+          .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? ink.focus : ink.border))
+          .focused($focused).onSubmit { session.saveKey(key) }
+        Button(session.connected ? "保存并重新连接" : "保存并开始") { session.saveKey(key) }
+          .buttonStyle(.borderedProminent).controlSize(.large).disabled(key.isEmpty)
+      }
+      if !session.keyError.isEmpty {
+        Text(session.keyError).font(.callout).foregroundStyle(.red)
+      }
+    }.padding(.horizontal, 23).frame(maxHeight: .infinity)
+      .onAppear { focused = true }
+      .onDisappear { key = "" }
+  }
 }
 
 private struct LevelBars: View {

@@ -79,17 +79,32 @@ typealias Packet = [String: Any]
   }
 }
 
-/// SSH carries model events and tool receipts. Chrome is a separate, local
+/// The agent pipe carries model events and tool receipts. Chrome is a separate, local
 /// child process. Neither side gets an arbitrary executable or script parameter.
 @MainActor final class Connection {
+  #if LOCAL_AGENT
+    static let local = true
+  #else
+    static let local = false
+  #endif
   static var extensionDirectory: URL {
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
       "Library/Application Support/AntAct/VoiceBridge/Extension")
   }
 
   static var extensionPrepared: Bool {
-    FileManager.default.isReadableFile(
-      atPath: extensionDirectory.appendingPathComponent("manifest.json").path)
+    guard
+      FileManager.default.isReadableFile(
+        atPath: extensionDirectory.appendingPathComponent("manifest.json").path)
+    else { return false }
+    #if LOCAL_AGENT
+      let host = extensionDirectory.deletingLastPathComponent().appendingPathComponent("host")
+      let interpreter = Bundle.main.resourceURL!.appendingPathComponent("python/bin/python3.12")
+      guard let command = try? String(contentsOf: host, encoding: .utf8),
+        command.contains(interpreter.path)
+      else { return false }
+    #endif
+    return true
   }
 
   var sharedChrome = false {
@@ -97,11 +112,11 @@ typealias Packet = [String: Any]
       if sharedChrome != oldValue {
         abort()
         chrome.close(graceful: true)
-        if ssh.running { announceBrowser() }
+        if agent.running { announceBrowser() }
       }
     }
   }
-  private let ssh = JSONPipe()
+  private let agent = JSONPipe()
   private let chrome = JSONPipe()
   private var active: Int?
   private var floor = 0
@@ -113,17 +128,23 @@ typealias Packet = [String: Any]
   var disconnected: () -> Void = {}
 
   init(fixture: Bool = false) {
-    let root = Bundle.main.bundleURL.deletingLastPathComponent()
-    let bin = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-      .deletingLastPathComponent()
-    let folder = Bundle.main.bundleURL.pathExtension == "app" ? root : bin
-    python = folder.appendingPathComponent("browser/bin/python")
-    driver =
-      fixture
-      ? folder.appendingPathComponent("fixture.py")
-      : (Bundle.main.resourceURL ?? folder).appendingPathComponent("driver.py")
-    ssh.receive = { [weak self] in self?.serverEvent($0) }
-    ssh.disconnected = { [weak self] in
+    #if LOCAL_AGENT
+      let resources = Bundle.main.resourceURL!
+      python = resources.appendingPathComponent("python/bin/python3.12")
+      driver = resources.appendingPathComponent("voice/browser/driver.py")
+    #else
+      let root = Bundle.main.bundleURL.deletingLastPathComponent()
+      let bin = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        .deletingLastPathComponent()
+      let folder = Bundle.main.bundleURL.pathExtension == "app" ? root : bin
+      python = folder.appendingPathComponent("browser/bin/python")
+      driver =
+        fixture
+        ? folder.appendingPathComponent("fixture.py")
+        : (Bundle.main.resourceURL ?? folder).appendingPathComponent("driver.py")
+    #endif
+    agent.receive = { [weak self] in self?.serverEvent($0) }
+    agent.disconnected = { [weak self] in
       self?.close()
       self?.disconnected()
     }
@@ -142,20 +163,51 @@ typealias Packet = [String: Any]
       && FileManager.default.isReadableFile(atPath: driver.path)
   }
 
-  func open() {
+  func prepareExtension() async throws {
+    let task = Process()
+    task.executableURL = python
+    let script = driver.deletingLastPathComponent().appendingPathComponent("install.py")
+    task.arguments = ["-I", "-B", "-u", script.path]
+    task.standardOutput = FileHandle.nullDevice
+    task.standardError = FileHandle.nullDevice
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      task.terminationHandler = { process in
+        if process.terminationStatus == 0 {
+          continuation.resume()
+        } else {
+          continuation.resume(throwing: CocoaError(.fileWriteUnknown))
+        }
+      }
+      do { try task.run() } catch { continuation.resume(throwing: error) }
+    }
+  }
+
+  func open(key: String? = nil) {
     close()
     floor = 0
-    ssh.open(
-      URL(fileURLWithPath: "/usr/bin/ssh"),
-      [
-        "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o",
-        "ServerAliveCountMax=2", "ubuntu", "cd ~/project/AntAct-flash && exec bash worker.sh",
-      ])
+    #if LOCAL_AGENT
+      guard let key, !key.isEmpty else {
+        disconnected()
+        return
+      }
+      let script = Bundle.main.resourceURL!.appendingPathComponent("voice/backend.py")
+      agent.open(python, ["-I", "-B", "-u", script.path, "--local"])
+      // Only the private agent stdin pipe receives credentials. Never pass them to Chrome.
+      agent.send(["op": "configure", "apiKey": key])
+    #else
+      agent.open(
+        URL(fileURLWithPath: "/usr/bin/ssh"),
+        [
+          "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10",
+          "-o",
+          "ServerAliveCountMax=2", "ubuntu", "cd ~/project/AntAct-flash && exec bash worker.sh",
+        ])
+    #endif
     announceBrowser()
   }
 
   private func announceBrowser() {
-    ssh.send(["op": "hello", "browser": browserPrepared, "sharedChrome": sharedChrome])
+    agent.send(["op": "hello", "browser": browserPrepared, "sharedChrome": sharedChrome])
   }
 
   private func abort() {
@@ -170,7 +222,7 @@ typealias Packet = [String: Any]
     abort()
     active = nil
     chrome.close(graceful: true)
-    ssh.close()
+    agent.close()
   }
 
   func send(_ msg: Packet) {
@@ -180,7 +232,7 @@ typealias Packet = [String: Any]
       abort()
       active = nil
     }
-    ssh.send(msg)
+    agent.send(msg)
   }
 
   func decide(_ id: Int, allow: Bool) {
@@ -207,7 +259,7 @@ typealias Packet = [String: Any]
       pending = id
       receive(["seq": seq, "tool": msg["tool"] as? String ?? "浏览网页"])
       if !chrome.running {
-        chrome.open(python, ["-I", "-u", driver.path] + (sharedChrome ? ["--shared"] : []))
+        chrome.open(python, ["-I", "-B", "-u", driver.path] + (sharedChrome ? ["--shared"] : []))
       }
       guard pending == id else { return }
       chrome.send([
@@ -243,7 +295,7 @@ typealias Packet = [String: Any]
         receive(["seq": seq, "notice": error])
       }
       receive(["seq": seq, "toolFinished": true, "ok": result["ok"] as? Bool ?? false])
-      ssh.send(["op": "tool_result", "seq": seq, "id": id, "result": result])
+      agent.send(["op": "tool_result", "seq": seq, "id": id, "result": result])
     }
   }
 }

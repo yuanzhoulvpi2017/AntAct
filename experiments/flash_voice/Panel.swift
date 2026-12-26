@@ -31,6 +31,10 @@ import SwiftUI
   var setAppearance: (NSAppearance?) -> Void = { _ in }
   enum Link { case connecting, online, offline }
   @Published var link: Link = .connecting
+  @Published var configuring = false
+  @Published var keyError = ""
+  @Published var installingExtension = false
+  @Published var extensionReady = Connection.extensionPrepared
   @Published var dialogue = Dialogue()
   @Published var listening = false
   @Published var micStarting = false
@@ -54,6 +58,7 @@ import SwiftUI
   var canInterrupt: Bool { connected && (dialogue.paused || dialogue.busy || speaking) }
   var caption: String { draft }
   var status: String {
+    if configuring { return "设置密钥" }
     if link == .connecting { return "连接中" }
     if !connected { return "已断开" }
     if dialogue.approval != nil { return "待确认" }
@@ -90,9 +95,76 @@ import SwiftUI
   }
 
   func connect() {
+    if Connection.local {
+      do {
+        guard let key = try AgentKey.load() else {
+          beginSetup()
+          return
+        }
+        startAgent(key)
+      } catch {
+        beginSetup()
+        keyError = "无法读取登录钥匙串，请解锁后重试。"
+      }
+    } else {
+      startAgent(nil)
+    }
+  }
+
+  private func startAgent(_ key: String?) {
+    configuring = false
     link = .connecting
     notice = nil
-    connection.open()
+    connection.open(key: key)
+  }
+
+  func beginSetup() {
+    voice.stop()
+    stopSpeaking()
+    keyError = ""
+    configuring = true
+    if link == .connecting { link = .offline }
+  }
+
+  func saveKey(_ text: String) {
+    let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard (1...512).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) })
+    else {
+      keyError = "请输入完整的 DeepSeek API Key"
+      return
+    }
+    do {
+      try AgentKey.store(key)
+      dialogue = Dialogue()
+      startAgent(key)
+    } catch {
+      keyError = "未能保存，请检查登录钥匙串权限。"
+    }
+  }
+
+  func removeKey() {
+    do {
+      try AgentKey.remove()
+      shutdown()
+      dialogue = Dialogue()
+      link = .offline
+      beginSetup()
+    } catch {
+      inform("未能移除密钥，请检查登录钥匙串权限")
+    }
+  }
+
+  func prepareExtension() {
+    guard !installingExtension else { return }
+    installingExtension = true
+    Task {
+      defer { installingExtension = false }
+      do {
+        try await connection.prepareExtension()
+        extensionReady = Connection.extensionPrepared
+        NSWorkspace.shared.activateFileViewerSelecting([Connection.extensionDirectory])
+      } catch { inform("未能准备 Chrome 扩展，请先把应用移入「应用程序」") }
+    }
   }
 
   private func offline() {

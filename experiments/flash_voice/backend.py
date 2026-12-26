@@ -11,11 +11,14 @@ from agentscope.message import AssistantMsg, UserMsg
 from agentscope.model import DeepSeekChatModel
 from agentscope.event import TextBlockDeltaEvent
 
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from toolbox import Tools
 
 
-def make_model():
-    key = os.getenv("DEEPSEEK_API_KEY")
+def make_model(key=None):
+    if key is None:
+        key = os.getenv("DEEPSEEK_API_KEY")
     if not key:
         path = Path.home() / ".config/antact/deepseek.env"
         if path.is_symlink() or path.stat().st_mode & 0o077 or path.stat().st_uid != os.getuid():
@@ -119,7 +122,12 @@ class Conversation:
         except Exception as e:
             if version == self.generation:
                 self.state = "paused"
-                self.send(dict(seq=seq, error="回答中断，可继续 · " + type(e).__name__))
+                message = {
+                    401: "DeepSeek Key 无效，请在设置中更换",
+                    402: "DeepSeek 账户余额不足",
+                    429: "DeepSeek 请求过于频繁，请稍后再试",
+                }.get(getattr(e, "status_code", None), "回答中断，可继续 · " + type(e).__name__)
+                self.send(dict(seq=seq, error=message))
 
         finally:
             if self.tools.active == seq:
@@ -208,7 +216,15 @@ class Conversation:
 
 
 async def serve():
-    model = make_model()
+    if sys.argv[1:] == ["--local"]:
+        config = json.loads(sys.stdin.buffer.readline(4096))
+        key = config.get("apiKey")
+        if config.get("op") != "configure" or not isinstance(key, str) or not key.strip():
+            return
+        model = make_model(key.strip())
+        del key, config
+    else:
+        model = make_model()
     session = Conversation(model)
     consumer = asyncio.create_task(session.consume())
     emit({"ready": True})

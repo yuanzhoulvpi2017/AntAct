@@ -37,7 +37,7 @@ if [[ "${1:-}" == --test || "${1:-}" == --test-browser ]]; then
   fi
   exit
 fi
-sources+=(Panel.swift VoiceView.swift Preview.swift)
+sources+=(Panel.swift VoiceView.swift Preview.swift AgentKey.swift)
 if [[ ! -x "$bin" || $(find "${sources[@]}" browser/driver.py run.sh -newer "$bin" -print -quit) ]]; then
   swiftc "${options[@]}" "${sources[@]}" -o "$bin"
   mkdir -p "$app/Contents/Resources"

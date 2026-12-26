@@ -24,6 +24,35 @@ import SwiftUI
     try! bitmap.representation(using: .png, properties: [:])!.write(
       to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
   }
+  if Connection.local {
+    session.beginSetup()
+    session.theme = .light
+    await render("setup")
+    session.theme = .dark
+    await render("setup-dark")
+    session.configuring = false
+    let agent = Connection()
+    var ready = false
+    var replied = false
+    agent.receive = { packet in
+      if packet["ready"] as? Bool == true { ready = true }
+      if packet["kind"] as? String == "cancel" { replied = true }
+    }
+    agent.open(key: "offline-local-test")
+    for _ in 0..<400 {
+      if ready { break }
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+    precondition(ready, "Bundled AgentScope did not start")
+    agent.send(["op": "cancel", "seq": 1])
+    for _ in 0..<50 {
+      if replied { break }
+      try? await Task.sleep(for: .milliseconds(100))
+    }
+    agent.close()
+    precondition(replied, "Local agent pipe did not answer")
+    print("PASS local Swift to AgentScope handshake and cancel, no model request")
+  }
   session.receive(["ready": true])
   session.theme = .light
   await render("welcome")

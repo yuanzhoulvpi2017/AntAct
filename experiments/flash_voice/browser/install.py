@@ -7,6 +7,8 @@ import shlex
 import sys
 import tempfile
 
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driver import SNAPSHOT, TARGET, SENSITIVE, SUPPORT
 from native import NAME, ORIGIN
 
@@ -38,7 +40,7 @@ def install(root, chrome):
     put(root / "native.py", (SOURCE / "native.py").read_text())
     put(
         root / "host",
-        "#!/bin/sh\nexec " + shlex.join([sys.executable, "-I", "-u", str(root / "native.py")]) + ' "$@"\n',
+        "#!/bin/sh\nexec " + shlex.join([sys.executable, "-I", "-B", "-u", str(root / "native.py")]) + ' "$@"\n',
         0o700,
     )
     manifest = dict(
