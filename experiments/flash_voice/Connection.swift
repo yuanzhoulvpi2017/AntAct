@@ -173,11 +173,11 @@ typealias Packet = [String: Any]
     }
     guard seq >= floor else { return }
     if let kind = msg["kind"] as? String,
-      ["new", "edit", "resume", "pause", "cancel"].contains(kind)
+      ["message", "resume", "pause", "cancel", "hold", "play", "silent"].contains(kind)
     {
       abort()
       floor = seq
-      active = ["new", "edit", "resume"].contains(kind) ? seq : nil
+      active = ["message", "resume"].contains(kind) ? seq : nil
     }
     if let call = msg["browser"] as? Packet, let id = call["id"] as? Int {
       guard seq == active, pending == nil else { return }

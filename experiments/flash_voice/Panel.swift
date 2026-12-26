@@ -5,8 +5,8 @@ import SwiftUI
 @MainActor final class VoiceSession: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
   enum Theme: String, CaseIterable {
     case system = "跟随系统"
-    case light = "浅色"
-    case dark = "深色"
+    case light = "现代浅色"
+    case dark = "现代深色"
     var appearance: NSAppearance? {
       switch self {
       case .system: return nil
@@ -15,19 +15,12 @@ import SwiftUI
       }
     }
   }
-  enum Accent: String, CaseIterable {
-    case blue = "蓝色"
-    case mono = "黑白"
-  }
   private let defaults: UserDefaults?
   @Published var theme: Theme {
     didSet {
       defaults?.set(theme.rawValue, forKey: "theme")
       setAppearance(theme.appearance)
     }
-  }
-  @Published var accent: Accent {
-    didSet { defaults?.set(accent.rawValue, forKey: "accent") }
   }
   var setAppearance: (NSAppearance?) -> Void = { _ in }
   enum Link { case connecting, online, offline }
@@ -41,7 +34,6 @@ import SwiftUI
   @Published var speaking = false
   @Published var expanded = false
   @Published var notice: String?
-  @Published private var spoken: [Int: String] = [:]
   let meter = VoiceMeter()
   var resize: (Bool) -> Void = { _ in }
 
@@ -53,10 +45,7 @@ import SwiftUI
 
   var connected: Bool { link == .online }
   var canInterrupt: Bool { connected && (dialogue.paused || dialogue.busy || speaking) }
-  var caption: String {
-    if !draft.isEmpty { return draft }
-    return spoken.keys.max().flatMap { spoken[$0] } ?? ""
-  }
+  var caption: String { draft }
   var status: String {
     if link == .connecting { return "连接中" }
     if !connected { return "已断开" }
@@ -73,8 +62,8 @@ import SwiftUI
 
   init(defaults: UserDefaults?) {
     self.defaults = defaults
-    theme = Theme(rawValue: defaults?.string(forKey: "theme") ?? "") ?? .system
-    accent = Accent(rawValue: defaults?.string(forKey: "accent") ?? "") ?? .blue
+    let saved = defaults?.string(forKey: "theme") ?? ""
+    theme = Theme(rawValue: saved) ?? ["浅色": Theme.light, "深色": .dark][saved] ?? .system
     super.init()
     speaker.delegate = self
     voice.level = { [weak self] in self?.meter.push($0) }
@@ -85,7 +74,7 @@ import SwiftUI
       if !value.isEmpty { self.inform(value) }
     }
     voice.draft = { [weak self] in self?.draft = $0 }
-    voice.final = { [weak self] value in self?.request("say", value, spoken: true) }
+    voice.final = { [weak self] value in self?.request("say", value) }
     connection.receive = { [weak self] in self?.receive($0) }
     connection.disconnected = { [weak self] in self?.offline() }
   }
@@ -100,7 +89,6 @@ import SwiftUI
     link = .offline
     dialogue.disconnect()
     shutdown()
-    spoken.removeAll()
     notice = nil
   }
 
@@ -121,12 +109,10 @@ import SwiftUI
   }
 
   func request(
-    _ op: String, _ value: String = "", spoken isSpeech: Bool = false
+    _ op: String, _ value: String = ""
   ) {
     guard connected else { return }
-    var request = dialogue.request(op, text: value, spoken: isSpeech)
-    if isSpeech { spoken[dialogue.seq] = value }
-    if op == "pause" || op == "cancel" { spoken.removeAll() }
+    var request = dialogue.request(op, text: value)
     request["reading"] = speaker.isSpeaking
     connection.send(request)
   }
@@ -139,20 +125,20 @@ import SwiftUI
     }
     guard let seq = msg["seq"] as? Int, seq >= dialogue.floor else { return }
     if let info = msg["notice"] as? String { inform(info) }
-    if msg["kind"] != nil || msg["error"] != nil {
-      spoken.removeValue(forKey: seq)
-    }
+    let firstText = dialogue.active == seq && !dialogue.answering && msg["delta"] != nil
     let previous = dialogue.active
     dialogue.receive(msg)
     if let kind = msg["kind"] as? String {
       switch kind {
       case "hold": speaker.pauseSpeaking(at: .immediate)
       case "play": speaker.continueSpeaking()
-      case "keep": break
-      case "progress": inform(status)
+      case "message", "silent": break
       default: stopSpeaking()
       }
     }
+    // Keep audio playing while B considers an interjection. A new answer
+    // replaces it only when text really arrives.
+    if firstText || msg["tool"] != nil { stopSpeaking() }
     if previous == seq, reading {
       if let delta = msg["delta"] as? String { spokenBuffer += delta }
       if msg["done"] != nil || spokenBuffer.last.map({ "。？！!?\n".contains($0) }) == true {
@@ -296,7 +282,7 @@ final class VoicePanel: NSPanel {
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     let glass = NSGlassEffectView(frame: rect)
     glass.style = .regular
-    glass.cornerRadius = 26
+    glass.cornerRadius = 18
     let host = NSHostingView(rootView: VoiceView(session: session))
     host.sizingOptions = []
     host.frame = rect

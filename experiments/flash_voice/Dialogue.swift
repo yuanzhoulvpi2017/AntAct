@@ -29,7 +29,7 @@ struct Dialogue {
     active != nil && turns.last(where: { $0.id == active })?.answer.isEmpty == false
   }
 
-  mutating func request(_ op: String, text: String = "", spoken: Bool = false)
+  mutating func request(_ op: String, text: String = "")
     -> Packet
   {
     seq += 1
@@ -39,9 +39,8 @@ struct Dialogue {
       paused = op == "pause"
     } else {
       waiting[seq] = "正在理解"
-      // Immediately echo typed text. For speech, leave tentative input in the
-      // composer until the router distinguishes speech from backchannels.
-      if op == "say" && !spoken && !text.isEmpty {
+      // Only finalized speech reaches this point. Echo it just like typing.
+      if op == "say" && !text.isEmpty {
         turns.append(Turn(id: seq, question: text, pending: true))
       }
     }
@@ -88,15 +87,10 @@ struct Dialogue {
       waiting.removeValue(forKey: id)
       turns.removeAll { $0.pending && $0.id == id }
       switch kind {
-      case "hold", "play":
-        paused = kind == "hold"
-      case "keep", "progress":
-        // An acknowledgment can arrive while a previous reply is streaming.
-        break
-      case "pause", "cancel":
+      case "hold", "play", "silent", "pause", "cancel":
         invalidate(before: id)
-        paused = msg["state"] as? String == "paused"
-      case "resume", "new", "edit":
+        paused = ["paused", "playback"].contains(msg["state"] as? String ?? "")
+      case "resume", "message":
         invalidate(before: id)
         paused = false
         active = id

@@ -27,10 +27,13 @@ import SwiftUI
   session.receive(["ready": true])
   session.theme = .light
   await render("welcome")
+  session.theme = .dark
+  await render("welcome-dark")
+  session.theme = .light
   session.input = "用浏览器怎么打开 B 站？"
   session.submit()
   precondition(session.input.isEmpty && session.dialogue.turns.first?.pending == true)
-  session.receive(["seq": 1, "kind": "new", "text": "用浏览器怎么打开 B 站？"])
+  session.receive(["seq": 1, "kind": "message", "text": "用浏览器怎么打开 B 站？"])
   session.receive(["seq": 1, "delta": "在地址栏输入 bilibili.com，按回车就能打开。进入首页后，点顶部搜索框，输入想找的视频或 UP 主。"])
   session.receive(["seq": 1, "done": true])
   session.listening = true
@@ -38,18 +41,19 @@ import SwiftUI
   await render("chat")
   session.theme = .dark
   await render("chat-dark")
-  session.request("say", "我想直接搜索芒果 TV，有没有快捷键？", spoken: true)
-  session.receive(["seq": 2, "kind": "new", "text": "我想直接搜索芒果 TV，有没有快捷键？"])
+  session.request("say", "我想直接搜索芒果 TV，有没有快捷键？")
+  session.receive(["seq": 2, "kind": "message", "text": "我想直接搜索芒果 TV，有没有快捷键？"])
   session.receive(["seq": 2, "delta": "按 ⌘L 聚焦地址栏，输入「芒果 TV」，再按回车。"])
   session.draft = "明白了，那在手机上呢"
   await render("active-dark")
   session.input = "先只讲 Mac 上的操作"
   await render("typing")
   session.draft = ""
-  session.request("say", "OK", spoken: true)
-  session.receive(["seq": 3, "kind": "keep", "state": "active"])
+  session.request("say", "是的，确定。")
+  session.receive(["seq": 3, "kind": "message", "text": "是的，确定。"])
   precondition(
-    session.caption.isEmpty && session.dialogue.active == 2 && session.dialogue.turns.count == 2)
+    session.caption.isEmpty && session.dialogue.active == 3
+      && session.dialogue.turns.last?.question == "是的，确定。")
   precondition(!session.input.isEmpty)
   session.togglePause()
   session.receive(["seq": 4, "kind": "pause", "state": "paused"])
@@ -58,13 +62,9 @@ import SwiftUI
   session.input = ""
   session.theme = .light
   await render("paused")
-  session.accent = .mono
-  await render("mono")
   session.theme = .dark
-  await render("mono-dark")
   session.listening = false
   session.toggleSize()
-  session.accent = .blue
   session.togglePause()
   session.receive(["seq": 5, "kind": "resume"])
   for i in 1...24 {
@@ -74,7 +74,7 @@ import SwiftUI
   session.receive(["seq": 5, "delta": "这里是最后一句。"])
   session.receive(["seq": 5, "done": true])
   precondition(
-    session.dialogue.turns.count == 3 && session.dialogue.turns.last!.answer.hasSuffix("最后一句。"))
+    session.dialogue.turns.count == 4 && session.dialogue.turns.last!.answer.hasSuffix("最后一句。"))
   await render("expanded")
   session.toggleSize()
   session.theme = .light
@@ -85,7 +85,7 @@ import SwiftUI
   session.draft = ""
   session.input = ""
   session.request("say", "发送测试消息")
-  session.receive(["seq": 6, "kind": "new", "text": "发送测试消息"])
+  session.receive(["seq": 6, "kind": "message", "text": "发送测试消息"])
   session.receive(["seq": 6, "tool": "点击控件"])
   precondition(session.status == "点击控件")
   let confirmation: Packet = ["seq": 6, "approval": "发送消息 · travel.example", "id": 77]
@@ -98,6 +98,20 @@ import SwiftUI
   precondition(session.dialogue.approval == nil && session.dialogue.operation == nil)
   session.link = .offline
   await render("offline")
+  session.receive(["ready": true])
+  session.listening = true
+  let topic = "写一篇 500 字的文章，介绍彩虹的形成和长城的修建。"
+  session.request("say", topic)
+  session.receive(["seq": 1, "kind": "message", "text": topic])
+  session.receive(["seq": 1, "delta": "先讲彩虹怎么形成，再讲长城是怎么修建的，可以吗？"])
+  session.receive(["seq": 1, "done": true])
+  session.request("say", "是的，确定。")
+  precondition(session.dialogue.turns.last?.question == "是的，确定。")
+  session.receive(["seq": 2, "kind": "message", "text": "是的，确定。"])
+  session.receive(["seq": 2, "delta": "雨后的天空，常会挂起一道彩虹。它的形成，离不开阳光和水滴的配合。"])
+  await render("confirmation")
+  session.theme = .dark
+  await render("confirmation-dark")
   print(
     "PASS hidden panel, typed and spoken input, acknowledgement, pause, resume, themes, long answers and connection loss"
   )

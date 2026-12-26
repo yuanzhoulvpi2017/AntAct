@@ -9,35 +9,27 @@ import SwiftUI
   }
 }
 
+// VS Code Modern's neutral surfaces. Blue stays on small interactive details.
 private struct Ink {
   let dark: Bool
-  let blue: Bool
-  var primary: Color { Color(white: dark ? 0.96 : 0.09) }
-  var detail: Color { Color(white: dark ? 0.74 : 0.36) }
-  var accent: Color {
-    guard blue else { return primary }
-    return dark
-      ? Color(red: 0.50, green: 0.69, blue: 1) : Color(red: 0.075, green: 0.31, blue: 0.78)
+  private func tone(_ light: UInt32, _ deep: UInt32) -> Color {
+    let rgb = dark ? deep : light
+    return Color(
+      .sRGB, red: Double((rgb >> 16) & 255) / 255,
+      green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
   }
-  var faint: Color { primary.opacity(dark ? 0.13 : 0.09) }
-  var wash: Color { Color(white: dark ? 0.07 : 0.97) }
-  var bubble: Color {
-    guard blue else { return Color(white: dark ? 0.20 : 0.89) }
-    return dark
-      ? Color(red: 0.14, green: 0.205, blue: 0.325) : Color(red: 0.868, green: 0.912, blue: 1)
-  }
-  var field: Color { Color(white: 1).opacity(dark ? 0.085 : 0.88) }
-  var solid: Color {
-    guard blue else { return primary }
-    return dark
-      ? Color(red: 0.21, green: 0.48, blue: 1) : Color(red: 0.08, green: 0.365, blue: 0.94)
-  }
-  var onSolid: Color { dark && !blue ? .black : .white }
-  var logo: LinearGradient {
-    let top = blue ? Color(red: 0.29, green: 0.58, blue: 1) : Color(white: dark ? 1 : 0.30)
-    let base = blue ? Color(red: 0.05, green: 0.25, blue: 0.91) : Color(white: dark ? 0.85 : 0.04)
-    return LinearGradient(colors: [top, base], startPoint: .topLeading, endPoint: .bottomTrailing)
-  }
+  var primary: Color { tone(0x3B3B3B, 0xCCCCCC) }
+  var title: Color { tone(0x1F1F1F, 0xE5E5E5) }
+  var detail: Color { tone(0x616161, 0xABABAB) }
+  var accent: Color { tone(0x005FB8, 0x79B8EC) }
+  var signal: Color { tone(0x497398, 0x89ABC7) }
+  var faint: Color { tone(0xE5E5E5, 0x353535) }
+  var wash: Color { tone(0xF8F8F8, 0x1F1F1F) }
+  var bubble: Color { tone(0xE9EDF1, 0x30353A) }
+  var field: Color { tone(0xFFFFFF, 0x313131) }
+  var border: Color { tone(0xCECECE, 0x454545) }
+  var focus: Color { tone(0x005FB8, 0x0078D4) }
+  var listening: Color { tone(0xE5EBF1, 0x233E53) }
 }
 
 private struct Signal: View {
@@ -73,7 +65,7 @@ struct VoiceView: View {
   @Environment(\.colorSchemeContrast) private var contrast
   @FocusState private var inputFocused: Bool
   @State private var preferences = false
-  private var ink: Ink { Ink(dark: scheme == .dark, blue: session.accent == .blue) }
+  private var ink: Ink { Ink(dark: scheme == .dark) }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -109,14 +101,14 @@ struct VoiceView: View {
     .tint(ink.accent)
     .background {
       let solid = reduceTransparency || contrast == .increased
-      let base = ink.wash.opacity(solid ? 1 : 0.88)
-      let top = ink.wash.opacity(solid ? 1 : 0.77)
-      RoundedRectangle(cornerRadius: 26).fill(
+      let base = ink.wash.opacity(solid ? 1 : 0.94)
+      let top = ink.wash.opacity(solid ? 1 : 0.89)
+      RoundedRectangle(cornerRadius: 18).fill(
         LinearGradient(colors: [top, base, base], startPoint: .top, endPoint: .bottom)
       )
       .overlay {
-        RoundedRectangle(cornerRadius: 26).strokeBorder(
-          .white.opacity(ink.dark ? 0.14 : 0.74), lineWidth: 1)
+        RoundedRectangle(cornerRadius: 18).strokeBorder(
+          ink.border.opacity(0.78), lineWidth: 1)
       }
     }
     .onChange(of: session.link) { if session.link != .online { preferences = false } }
@@ -135,14 +127,13 @@ struct VoiceView: View {
   private var header: some View {
     HStack(spacing: 3) {
       HStack(spacing: 9) {
-        Signal(size: 16)
-          .foregroundStyle(ink.onSolid)
-          .frame(width: 27, height: 27)
-          .background(ink.logo, in: RoundedRectangle(cornerRadius: 9))
+        Signal(size: 18)
+          .foregroundStyle(ink.title)
+          .frame(width: 23, height: 25)
           .accessibilityHidden(true)
-        Text("AntAct").font(.system(size: 16, weight: .bold, design: .rounded)).tracking(-0.35)
+        Text("AntAct").font(.system(size: 15, weight: .semibold)).foregroundStyle(ink.title)
         HStack(spacing: 6) {
-          Circle().fill(session.connected && !session.dialogue.paused ? ink.solid : ink.detail)
+          Circle().fill(session.connected && !session.dialogue.paused ? ink.focus : ink.detail)
             .frame(width: 6, height: 6)
           Text(session.status).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.detail)
         }.padding(.leading, 4)
@@ -157,7 +148,7 @@ struct VoiceView: View {
           Label(resume ? "继续" : "暂停", systemImage: resume ? "play.fill" : "pause.fill")
             .font(.system(size: 12, weight: .semibold)).foregroundStyle(ink.accent)
             .padding(.horizontal, 9).frame(height: 26)
-            .background(ink.accent.opacity(0.10), in: Capsule())
+            .background(ink.listening, in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(ToolStyle()).help(resume ? "继续回答" : "暂停回答")
         tool("stop.fill", "取消本轮", action: session.cancel)
         divider
@@ -184,9 +175,6 @@ struct VoiceView: View {
       Picker("外观", selection: $session.theme) {
         ForEach(VoiceSession.Theme.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }.pickerStyle(.segmented)
-      Picker("配色", selection: $session.accent) {
-        ForEach(VoiceSession.Accent.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-      }.pickerStyle(.segmented)
       Divider()
       Toggle(
         "朗读回答",
@@ -194,7 +182,7 @@ struct VoiceView: View {
           get: { session.reading }, set: { if $0 != session.reading { session.toggleRead() } }))
       Text("建议佩戴耳机，避免麦克风收进朗读声。").font(.callout).foregroundStyle(.secondary).fixedSize(
         horizontal: false, vertical: true)
-    }.toggleStyle(.switch).frame(width: 256).padding(18)
+    }.toggleStyle(.switch).frame(width: 285).padding(18)
   }
 
   private var divider: some View {
@@ -227,8 +215,9 @@ struct VoiceView: View {
             if session.listening { LevelBars(meter: session.meter) }
           }
           .padding(.horizontal, 9).frame(minWidth: 34, minHeight: 34)
-          .foregroundStyle(session.listening ? ink.onSolid : ink.accent)
-          .background(session.listening ? ink.solid : ink.accent.opacity(0.105), in: Capsule())
+          .foregroundStyle(session.listening ? ink.accent : ink.detail)
+          .background(
+            session.listening ? ink.listening : Color.clear, in: RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.plain).disabled(!session.connected)
         .accessibilityLabel(session.listening ? "停止聆听" : "开启连续聆听")
@@ -236,7 +225,7 @@ struct VoiceView: View {
         ZStack(alignment: .leading) {
           if session.input.isEmpty {
             Text(showLive ? session.caption : (session.listening ? "正在听，随时可以打字…" : "输入消息，按回车发送…"))
-              .foregroundStyle(showLive ? ink.accent : ink.detail.opacity(0.83))
+              .foregroundStyle(showLive ? ink.primary : ink.detail)
               .lineLimit(1).truncationMode(.head)
               .allowsHitTesting(false)
           }
@@ -248,8 +237,10 @@ struct VoiceView: View {
         Button(action: session.submit) {
           Image(systemName: reconnect ? "arrow.clockwise" : "arrow.up")
             .font(.system(size: 16, weight: .semibold)).frame(width: 33, height: 33)
-            .foregroundStyle(sendable || reconnect ? ink.onSolid : ink.detail)
-            .background(sendable || reconnect ? ink.solid : ink.faint, in: Circle())
+            .foregroundStyle(sendable || reconnect ? Color.white : ink.detail)
+            .background(
+              sendable || reconnect ? ink.focus : Color.clear, in: RoundedRectangle(cornerRadius: 7)
+            )
         }
         .buttonStyle(.plain)
         .disabled(!sendable && !reconnect)
@@ -257,13 +248,13 @@ struct VoiceView: View {
       }
     }
     .padding(6)
-    .background(ink.field, in: RoundedRectangle(cornerRadius: 17))
+    .background(ink.field, in: RoundedRectangle(cornerRadius: 11))
     .overlay {
-      RoundedRectangle(cornerRadius: 17).strokeBorder(
-        inputFocused ? ink.accent.opacity(0.55) : ink.faint, lineWidth: 1
+      RoundedRectangle(cornerRadius: 11).strokeBorder(
+        inputFocused ? ink.focus.opacity(0.8) : ink.border, lineWidth: 1
       ).allowsHitTesting(false)
     }
-    .shadow(color: .black.opacity(ink.dark ? 0 : 0.035), radius: 5, y: 2)
+
   }
 
 }
@@ -304,7 +295,7 @@ private struct Welcome: View {
           let voice = listening && !reduceMotion ? meter.levels[abs(index) % meter.levels.count] : 0
           let h = min(size.height, 2.4 + (33 + voice * 15) * peak * ripple)
           let rect = CGRect(x: x - 1.3, y: middle - h / 2, width: 2.6, height: h)
-          let color = (ink.dark ? ink.accent : ink.solid).opacity(
+          let color = ink.signal.opacity(
             (1 - pow(abs(p / 26), 1.4)) * (offline ? 0.3 : 0.92))
           context.fill(Path(roundedRect: rect, cornerRadius: 1.3), with: .color(color))
         }
@@ -336,14 +327,14 @@ private struct ConversationView: View {
               .textSelection(.enabled)
               .fixedSize(horizontal: false, vertical: true)
               .padding(.horizontal, 13).padding(.vertical, 6)
-              .background(ink.bubble, in: RoundedRectangle(cornerRadius: 16))
+              .background(ink.bubble, in: RoundedRectangle(cornerRadius: 10))
               .opacity(turn.pending ? 0.76 : 1)
               .frame(maxWidth: 400, alignment: .trailing)
               .frame(maxWidth: .infinity, alignment: .trailing)
               .accessibilityLabel("你，" + turn.question)
             if !turn.answer.isEmpty || turn.id == dialogue.active {
               HStack(alignment: .top, spacing: 10) {
-                Signal(size: 16).foregroundStyle(ink.blue ? ink.solid : ink.primary).padding(
+                Signal(size: 16).foregroundStyle(ink.signal).padding(
                   .top, 2
                 ).accessibilityHidden(true)
                 if turn.answer.isEmpty {

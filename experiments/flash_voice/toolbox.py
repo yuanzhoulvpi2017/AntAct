@@ -12,7 +12,8 @@ from zoneinfo import ZoneInfo
 
 from agentscope.permission import PermissionBehavior, PermissionDecision
 from agentscope.middleware import MiddlewareBase
-from agentscope.tool import FunctionTool, Toolkit, ToolChoice
+from agentscope.message import TextBlock, ToolResultState
+from agentscope.tool import FunctionTool, Toolkit, ToolChunk
 
 Effect = Literal["ordinary", "send_message", "send_email", "file_change"]
 Reply = contextvars.ContextVar("reply", default=None)
@@ -49,25 +50,29 @@ def arithmetic(expression: str) -> str:
 
 
 class Tools(MiddlewareBase):
-    """Restrict the first model call only when the intent model requests a tool."""
+    """Expose actions to one conversational agent. No separate intent model."""
 
-    async def on_model_call(self, agent, input_kwargs, next_handler):
-        if self.required and not input_kwargs.get("tool_choice"):
-            mode, self.required = self.required, None
-            if mode == "browser":
-                names = [
-                    s["function"]["name"]
-                    for s in input_kwargs["tools"]
-                    if s["function"]["name"].startswith("browser_")
-                ]
-                choice = ToolChoice(mode="required", tools=names)
-            else:
-                choice = ToolChoice(mode=mode)
-            return await next_handler(tool_choice=choice)
-        return await next_handler()
+    async def on_system_prompt(self, agent, prompt):
+        note = {
+            "active": "上一个回答还在生成时收到了新消息。若对方请你等一等，唯一有效的回应是直接调用 pause_answer()，不要开口回应。",
+            "paused": "上一任务已暂停。要求继续时直接接着完成。若是无关杂音则保持暂停。",
+            "playback": "Mac 朗读已暂停。若用户只想继续播放，调用 resume_reading。",
+            "idle": "上一轮生成已经结束。注意查看上一次回复里的提问及待确认事项。",
+        }[self.prior_state]
+        if self.prior_state in {"active", "paused"}:
+            note += (
+                "若只是附和或要你继续，用户已经看到上条回答的每个字，包括最后的半句话。"
+                "把你这次输出直接拼到断点后，从缺的第一个字开始写，不加开场白，不重写这一段，不重复调用已完成的操作。"
+                "例如讲到「小猫跳上」时有人附和，可直接续写「窗台，望向远方。」。若用户提出新要求则按最新要求处理。"
+            )
+        if self.reading and self.prior_state == "idle":
+            note += "Mac 正在朗读刚才的回答。只附和时用 listen_silently 保留朗读。"
+        return prompt + "\n本轮开始时的状态：" + note
 
     def __init__(self, send):
-        self.required = None
+        self.control = None
+        self.prior_state = "idle"
+        self.reading = False
         self.send = send
         self.active = None
         self.available = False
@@ -89,6 +94,10 @@ class Tools(MiddlewareBase):
             self.browser_tabs,
             self.calculate,
             self.current_time,
+            self.pause_answer,
+            self.cancel_task,
+            self.listen_silently,
+            self.resume_reading,
         ]
         return Toolkit(
             tools=[FunctionTool(fn, is_concurrency_safe=False, permission=allow) for fn in tools]
@@ -96,6 +105,7 @@ class Tools(MiddlewareBase):
 
     def begin(self, seq):
         self.active = seq
+        self.control = None
         self.denied = False
         Reply.set(seq)
 
@@ -112,10 +122,41 @@ class Tools(MiddlewareBase):
         if future and not future.done() and key[0] == self.active:
             future.set_result(packet["result"])
 
+    def _stop(self, action, result):
+        if Reply.get() == self.active:
+            self.control = action
+        return ToolChunk(content=[TextBlock(text=result)], state=ToolResultState.INTERRUPTED)
+
+    async def pause_answer(self) -> ToolChunk:
+        """立即暂挂当前对话、保留进度并显示继续按钮。用户要求你停一下、等一等或暂停朗读时必须调用，不再输出文字。"""
+        playback = self.reading and self.prior_state == "idle"
+        return self._stop("hold" if playback else "pause", "已暂停，等待用户继续。")
+
+    async def cancel_task(self) -> ToolChunk:
+        """用户明确放弃当前任务且没提新要求时，停止本轮。"""
+        return self._stop("cancel", "用户已取消任务。")
+
+    async def listen_silently(self) -> ToolChunk:
+        """没有待回应的问题或未完成任务时，用户只在附和或有杂音，安静听。不要用于回答你的问题。"""
+        if self.prior_state == "active":
+            return ToolChunk(
+                content=[TextBlock(text="上一轮仍在进行。请从中断处继续，或处理用户的新要求。")],
+                state=ToolResultState.ERROR,
+            )
+        return self._stop("silent", "已听到，保持聆听。")
+
+    async def resume_reading(self) -> ToolChunk:
+        """仅当 Mac 朗读已暂停且用户要求继续播放时使用。"""
+        if self.prior_state != "playback":
+            return ToolChunk(
+                content=[TextBlock(text="没有暂停的朗读，请直接继续回答。")], state=ToolResultState.ERROR
+            )
+        return self._stop("play", "恢复 Mac 朗读。")
+
     async def _command(self, name, label, **args):
         seq = Reply.get()
         async with self.lock:
-            if seq is None or self.active != seq:
+            if seq is None or self.active != seq or self.control:
                 return "本轮已被打断。"
             if not self.available:
                 return "浏览器未连接。请使用新版 Mac 浮窗，当前无法执行。"

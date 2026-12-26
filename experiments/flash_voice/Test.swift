@@ -3,32 +3,33 @@ import Foundation
 @main struct Tests {
   static func testTurns() {
     var chat = Dialogue()
-    _ = chat.request("say", text: "第一句", spoken: true)
-    precondition(chat.turns.isEmpty && chat.pendingStatus == "正在理解")
+    _ = chat.request("say", text: "第一句")
+    precondition(chat.turns.first?.question == "第一句" && chat.pendingStatus == "正在理解")
     _ = chat.request("say", text: "补充")
-    precondition(chat.turns.count == 1 && chat.turns[0].pending)
-    chat.receive(["seq": 1, "kind": "new", "text": "第一句"])
+    precondition(chat.turns.count == 2 && chat.turns[0].pending)
+    chat.receive(["seq": 1, "kind": "message", "text": "第一句"])
     // The next typed request can be pending while a previous answer streams.
     let answer = "第一段。\n\n你   第二段。"
     chat.receive(["seq": 1, "delta": answer])
     precondition(chat.turns.map(\.question) == ["第一句", "补充"] && chat.turns[0].answer == answer)
-    chat.receive(["seq": 2, "kind": "edit", "text": "补充"])
+    chat.receive(["seq": 2, "kind": "message", "text": "补充"])
     chat.receive(["seq": 1, "delta": "迟到的文字"])
     precondition(chat.turns.count == 2 && chat.turns[0].answer == answer && !chat.turns[1].pending)
-    _ = chat.request("say", text: "OK", spoken: true)
+    _ = chat.request("say", text: "OK")
     precondition(chat.pendingStatus == "正在理解")
-    chat.receive(["seq": 3, "kind": "keep"])
-    precondition(chat.pendingStatus == nil && chat.turns.count == 2 && chat.active == 2)
+    chat.receive(["seq": 3, "kind": "message", "text": "OK"])
+    chat.receive(["seq": 3, "kind": "silent", "state": "idle"])
+    precondition(chat.pendingStatus == nil && chat.turns.count == 3 && chat.active == nil)
     _ = chat.request("say", text: "尚未发送的草稿")
     _ = chat.request("cancel")
-    chat.receive(["seq": 4, "kind": "new", "text": "不再显示"])
-    precondition(chat.turns.count == 2 && !chat.busy && !chat.paused)
+    chat.receive(["seq": 4, "kind": "message", "text": "不再显示"])
+    precondition(chat.turns.count == 3 && !chat.busy && !chat.paused)
     _ = chat.request("say", text: "失败时保留输入")
     chat.receive(["seq": 6, "error": "连接失败"])
     precondition(!chat.busy && chat.lastError == "连接失败" && chat.turns.last?.pending == false)
     for _ in 1...30 {
       _ = chat.request("say", text: "新话题")
-      chat.receive(["seq": chat.seq, "kind": "new", "text": "新话题"])
+      chat.receive(["seq": chat.seq, "kind": "message", "text": "新话题"])
       chat.receive(["seq": chat.seq, "delta": String(repeating: "甲", count: 600)])
       chat.receive(["seq": chat.seq, "done": true])
     }
@@ -136,19 +137,21 @@ import Foundation
     var d = Dialogue()
     let firstRequest = d.request("say", text: "说个故事")
     precondition(firstRequest["audio"] == nil)
-    d.receive(["seq": 1, "kind": "new", "text": "说个故事"])
-    d.receive(["seq": 1, "delta": "开头"])
-    _ = d.request("say", text: "嗯")
-    d.receive(["seq": 2, "kind": "keep"])
-    d.receive(["seq": 1, "delta": "下一句"])
-    precondition(d.turns.last!.answer.hasSuffix("开头下一句") && d.busy)
+    d.receive(["seq": 1, "kind": "message", "text": "说个故事"])
+    d.receive(["seq": 1, "delta": "你确认一下，我就动笔。"])
+    d.receive(["seq": 1, "done": true])
+    let yes = d.request("say", text: "是的，确定。")
+    precondition(yes["text"] as? String == "是的，确定。" && d.turns.last?.pending == true)
+    d.receive(["seq": 2, "kind": "message", "text": "是的，确定。"])
+    d.receive(["seq": 2, "delta": "雨后的天空"])
+    precondition(d.turns.last!.answer == "雨后的天空" && d.busy)
     _ = d.request("pause")
     d.receive(["seq": 1, "delta": "过时"])
     precondition(d.paused && !d.busy && !d.turns.last!.answer.contains("过时"))
     _ = d.request("resume")
     d.receive(["seq": 4, "kind": "resume"])
     _ = d.request("say", text: "换个地方")
-    d.receive(["seq": 5, "kind": "edit", "text": "换个地方"])
+    d.receive(["seq": 5, "kind": "message", "text": "换个地方"])
     d.receive(["seq": 4, "delta": "过时"])
     d.receive(["seq": 5, "delta": "杭州"])
     d.receive(["seq": 5, "done": true])
@@ -181,6 +184,14 @@ import Foundation
       } else if msg["seq"] as? Int == 4 && msg["done"] != nil {
         let last = state.turns.last!.answer
         precondition(last.contains("杭州") && last.contains("青松"))
+        connection.send(state.request("say", text: "先问我要不要把旅行代号改成云朵。等我确认后，只回复新代号和目的地。"))
+      } else if msg["seq"] as? Int == 5 && msg["done"] != nil {
+        precondition(state.turns.last!.answer.contains("云朵"))
+        connection.send(state.request("say", text: "是的，确定。"))
+      } else if msg["seq"] as? Int == 6 && msg["done"] != nil {
+        let last = state.turns.last!
+        precondition(
+          last.question == "是的，确定。" && last.answer.contains("杭州") && last.answer.contains("云朵"))
         finished = true
       }
     }
@@ -190,6 +201,7 @@ import Foundation
       try await Task.sleep(for: .milliseconds(50))
     }
     precondition(finished)
-    print("PASS Mac SSH stream, immediate pause, resume, live correction and context")
+    print(
+      "PASS Mac SSH stream, immediate pause, resume, live correction and contextual confirmation")
   }
 }
