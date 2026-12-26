@@ -1,0 +1,3 @@
+revision=d9c57cd7dd6d25de8211c2bbda9d109dbd7aa6ef
+digest=e843e31a6697bad728db5e8125efcf5c9b0e9a34a44e49db49f82829293d9232
+model="$HOME/Library/Caches/AntAct/skyfall/$revision/gemma-4-E2B-skyfall_coreai_4k.litertlm"

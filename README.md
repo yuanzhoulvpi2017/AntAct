@@ -6,6 +6,8 @@
 >
 > 不用等到句号。
 
+本分支可以在 Apple Silicon Mac 上试用 [Skyfall CoreAI 本地预览](experiments/skyfall/README.md)。首次运行执行 `bash experiments/skyfall/setup.sh`，随后用 `bash experiments/skyfall/run.sh` 打开浮窗。模型只建议下一步，不执行桌面操作。
+
 「帮我用浏览器打开 B 站，搜一下周杰伦的……等一下，换成林俊杰的演唱会。」
 
 如果浏览器启动要花两秒，能不能把这两秒用在用户还在讲话的时候？如果用户临时换了歌手，能不能留着已经打开的页面，只改搜索词？如果他说「别搜了」，已经排队的回车键还会不会落下？

@@ -320,7 +320,7 @@ final class AXCatalog {
     else { throw Failure("窗口、文档或焦点已变化，已停止") }
   }
 
-  static func protectedField(_ subrole: String, label: String) -> Bool {
+  nonisolated static func protectedField(_ subrole: String, label: String) -> Bool {
     let key = (subrole + label).lowercased().filter { !$0.isWhitespace }
     return ["secure", "password", "passcode", "密码", "验证码", "密钥", "token", "secret", "one-time code"]
       .contains(where: key.contains)
