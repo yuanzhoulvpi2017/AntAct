@@ -6,7 +6,7 @@ app="$out/AntAct Voice.app"
 bin="$app/Contents/MacOS/AntActVoice"
 mkdir -p "$app/Contents/MacOS"
 options=(-swift-version 5 -parse-as-library -target "$(uname -m)-apple-macosx26.0" -module-cache-path "$out/modules")
-sources=(../screen_caption/Microphone.swift ../accessibility/AXRecorder.swift Dictation.swift Connection.swift)
+sources=(../screen_caption/Microphone.swift ../accessibility/AXRecorder.swift Dictation.swift Connection.swift Dialogue.swift)
 if [[ "${1:-}" == --test ]]; then
   swiftc "${options[@]}" ../screen_caption/{Microphone,TestMicrophone}.swift -o "$out/test-mic"
   "$out/test-mic"
@@ -14,8 +14,8 @@ if [[ "${1:-}" == --test ]]; then
   "$out/test-voice"
   exit
 fi
-if [[ ! -x "$bin" || $(find "${sources[@]}" Panel.swift run.sh -newer "$bin" -print -quit) ]]; then
-  swiftc "${options[@]}" "${sources[@]}" Panel.swift -o "$bin"
+if [[ ! -x "$bin" || $(find "${sources[@]}" Panel.swift VoiceView.swift Preview.swift run.sh -newer "$bin" -print -quit) ]]; then
+  swiftc "${options[@]}" "${sources[@]}" Panel.swift VoiceView.swift Preview.swift -o "$bin"
   python3 - "$app/Contents/Info.plist" <<'PY'
 import plistlib,sys
 with open(sys.argv[1],"wb") as f:
@@ -26,4 +26,12 @@ with open(sys.argv[1],"wb") as f:
 PY
   codesign --force --sign - "$app"
 fi
-if [[ "${1:-}" != --build ]]; then exec open "$app"; fi
+case "${1:-}" in
+  --build) ;;
+  --preview)
+    mkdir -p "$out/previews"
+    export ANTACT_PREVIEW="$out/previews"
+    exec "$bin" --check-panel ;;
+  --check-panel) exec "$bin" --check-panel ;;
+  *) exec open "$app" ;;
+esac

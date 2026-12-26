@@ -44,6 +44,7 @@ struct FinalQueue {
   private var queue = FinalQueue()
   private var generation = 0
   private(set) var active = false
+  private(set) var starting = false
   var review = false
   var draft: (String) -> Void = { _ in }
   var final: (String, Data) -> Void = { _, _ in }
@@ -54,7 +55,8 @@ struct FinalQueue {
     guard !active else { return }
     active = true
     let token = generation
-    status("正在打开麦克风")
+    starting = true
+    status("")
     let auth = await withCheckedContinuation { cont in
       SFSpeechRecognizer.requestAuthorization { cont.resume(returning: $0) }
     }
@@ -72,7 +74,10 @@ struct FinalQueue {
     recorder.onLevel = { [weak self] in self?.level($0) }
     recorder.onAudio = { [weak self] _, _, end in if end { self?.end() } }
     recorder.onError = { [weak self] in self?.stop($0) }
-    recorder.onReady = { [weak self] in self?.status("聆听中") }
+    recorder.onReady = { [weak self] in
+      self?.starting = false
+      self?.status("")
+    }
     do { try await recorder.start(excluding: 0, withScreen: false) } catch {
       if active && token == generation { stop(error.localizedDescription) }
     }
@@ -88,7 +93,8 @@ struct FinalQueue {
     current = nil
     draft("")
   }
-  func stop(_ reason: String = "麦克风已关") {
+  func stop(_ reason: String = "") {
+    starting = false
     active = false
     generation += 1
     recorder.stop()

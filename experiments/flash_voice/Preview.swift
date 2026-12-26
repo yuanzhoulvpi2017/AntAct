@@ -1,0 +1,91 @@
+import AppKit
+import SwiftUI
+
+/// The panel is never ordered on screen. The preview session has no preferences,
+/// SSH transport or live audio input. These messages exercise the production UI.
+@MainActor func checkPanel(_ panel: NSPanel, host: NSHostingView<VoiceView>, session: VoiceSession)
+  async
+{
+  let output = ProcessInfo.processInfo.environment["ANTACT_PREVIEW"]
+  func render(_ name: String) async {
+    precondition(!panel.isVisible)
+    for _ in 0..<3 {
+      panel.contentView?.layoutSubtreeIfNeeded()
+      CATransaction.flush()
+      await Task.yield()
+    }
+    let rect = host.bounds
+    precondition(rect.width == VoiceApp.compact.width)
+    precondition(rect.height == (session.expanded ? VoiceApp.tall : VoiceApp.compact.height))
+    guard let output else { return }
+    let bitmap = host.bitmapImageRepForCachingDisplay(in: rect)!
+    host.cacheDisplay(in: rect, to: bitmap)
+    try! bitmap.representation(using: .png, properties: [:])!.write(
+      to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
+  }
+  session.receive(["ready": true])
+  session.theme = .light
+  await render("welcome")
+  session.input = "用浏览器怎么打开 B 站？"
+  session.submit()
+  precondition(session.input.isEmpty && session.dialogue.turns.first?.pending == true)
+  session.receive(["seq": 1, "kind": "new", "text": "用浏览器怎么打开 B 站？"])
+  session.receive(["seq": 1, "delta": "在地址栏输入 bilibili.com，按回车就能打开。进入首页后，点顶部搜索框，输入想找的视频或 UP 主。"])
+  session.receive(["seq": 1, "done": true])
+  session.listening = true
+  for x in [0.007, 0.025, 0.063, 0.04, 0.018, 0.006, 0.038, 0.014, 0.008] { session.meter.push(x) }
+  await render("chat")
+  session.theme = .dark
+  await render("chat-dark")
+  session.request("say", "我想直接搜索芒果 TV，有没有快捷键？", spoken: true)
+  session.receive(["seq": 2, "kind": "new", "text": "我想直接搜索芒果 TV，有没有快捷键？"])
+  session.receive(["seq": 2, "delta": "按 ⌘L 聚焦地址栏，输入「芒果 TV」，再按回车。"])
+  session.draft = "明白了，那在手机上呢"
+  await render("active-dark")
+  session.input = "先只讲 Mac 上的操作"
+  await render("typing")
+  session.draft = ""
+  session.request("say", "OK", spoken: true)
+  session.receive(["seq": 3, "kind": "keep", "state": "active"])
+  precondition(
+    session.caption.isEmpty && session.dialogue.active == 2 && session.dialogue.turns.count == 2)
+  precondition(!session.input.isEmpty)
+  session.togglePause()
+  session.receive(["seq": 4, "kind": "pause", "state": "paused"])
+  session.receive(["seq": 2, "delta": "过期回复"])
+  precondition(!session.dialogue.turns.last!.answer.contains("过期回复"))
+  session.input = ""
+  session.theme = .light
+  await render("paused")
+  session.accent = .mono
+  await render("mono")
+  session.theme = .dark
+  await render("mono-dark")
+  session.listening = false
+  session.toggleSize()
+  session.accent = .blue
+  session.togglePause()
+  session.receive(["seq": 5, "kind": "resume"])
+  for i in 1...24 {
+    session.receive(["seq": 5, "delta": "第 \(i) 句。你   可以在长回答中随时插话，也能向上翻看之前的消息。\n"])
+    host.layoutSubtreeIfNeeded()
+  }
+  session.receive(["seq": 5, "delta": "这里是最后一句。"])
+  session.receive(["seq": 5, "done": true])
+  precondition(
+    session.dialogue.turns.count == 3 && session.dialogue.turns.last!.answer.hasSuffix("最后一句。"))
+  await render("expanded")
+  session.toggleSize()
+  session.theme = .light
+  await render("long")
+  session.input = String(repeating: "很长的输入文字", count: 30) + "末尾"
+  session.draft = String(repeating: "另一句很长的语音草稿", count: 5)
+  await render("long-input")
+  session.draft = ""
+  session.input = ""
+  session.link = .offline
+  await render("offline")
+  print(
+    "PASS hidden panel, typed and spoken input, acknowledgement, pause, resume, themes, long answers and connection loss"
+  )
+}
