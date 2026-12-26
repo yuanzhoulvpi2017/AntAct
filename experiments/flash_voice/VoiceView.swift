@@ -10,7 +10,7 @@ import SwiftUI
 }
 
 // VS Code Modern's neutral surfaces. Blue stays on small interactive details.
-private struct Ink {
+struct Ink {
   let dark: Bool
   private func tone(_ light: UInt32, _ deep: UInt32) -> Color {
     let rgb = dark ? deep : light
@@ -430,11 +430,7 @@ private struct ConversationView: View {
                 if turn.answer.isEmpty {
                   ProgressView().controlSize(.small).padding(.top, 1).accessibilityLabel("正在思考")
                 } else {
-                  Text(verbatim: turn.answer)
-                    .font(.system(size: 15)).lineSpacing(5)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("AntAct，" + turn.answer)
+                  ReplyView(source: turn.answer, ink: ink).equatable()
                 }
               }.padding(.trailing, 8)
             }

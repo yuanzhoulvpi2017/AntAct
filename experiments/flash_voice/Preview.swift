@@ -141,7 +141,39 @@ import SwiftUI
   await render("confirmation")
   session.theme = .dark
   await render("confirmation-dark")
+  session.receive(["ready": true])
+  session.listening = false
+  session.theme = .light
+  session.toggleSize()
+  session.request("say", "用 Markdown 介绍一下这个测试。")
+  session.receive(["seq": 1, "kind": "message", "text": "用 Markdown 介绍一下这个测试。"])
+  let markdown = """
+    ## 验证本机对话
+    1. 点击 **麦克风**，说一句话。
+    2. 输入 `你好`，再看 [使用说明](https://example.org)。
+
+    > 本机处理语音，定稿后再发送。
+
+    | 功能 | 运行位置 | 状态 |
+    | --- | --- | ---: |
+    | 听写 | Mac | 已开启 |
+    | 对话 | DeepSeek | 就绪 |
+
+    ```python
+    print("你好，世界")
+    ```
+    """
+  for part in [String(markdown.dropLast(5)), String(markdown.suffix(5))] {
+    session.receive(["seq": 1, "delta": part])
+    await Task.yield()
+  }
+  session.receive(["seq": 1, "done": true])
+  await render("markdown")
+  session.theme = .dark
+  await render("markdown-dark")
+  session.toggleSize()
+  await render("markdown-compact")
   print(
-    "PASS hidden panel, typed and spoken input, acknowledgement, pause, resume, themes, long answers and connection loss"
+    "PASS hidden panel, typed and spoken input, acknowledgement, pause, resume, themes, long answers, Markdown and connection loss"
   )
 }

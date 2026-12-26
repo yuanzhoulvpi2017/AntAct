@@ -19,17 +19,25 @@ from toolbox import arithmetic  # noqa: E402
 
 
 async def check():
+    parts = ["## 你好", "杭州\n\n", "1. **西", "湖**\n", "2. `运河`"]
+
     def mock(request):
         assert request.url.host == "api.deepseek.com"
         assert request.headers["Authorization"] == "Bearer offline-fixture"
         payload = json.loads(request.content)
         assert payload["model"] == "deepseek-flash" and payload["stream"]
         assert any(t["function"]["name"] == "calculate" for t in payload["tools"])
-        chunk = dict(id="test", object="chat.completion.chunk", created=123, model=payload["model"],
-                     choices=[dict(index=0, delta=dict(role="assistant", content="你好杭州"),
-                                   finish_reason="stop")])
+        stream = []
+        for index, part in enumerate(parts):
+            delta = dict(content=part)
+            if index == 0:
+                delta["role"] = "assistant"
+            reason = "stop" if index == len(parts) - 1 else None
+            chunk = dict(id="test", object="chat.completion.chunk", created=123, model=payload["model"],
+                         choices=[dict(index=0, delta=delta, finish_reason=reason)])
+            stream.append(f"data: {json.dumps(chunk)}\n\n")
         return httpx2.Response(200, headers={"Content-Type": "text/event-stream"},
-                               content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+                               content=("".join(stream) + "data: [DONE]\n\n").encode())
 
     model = make_model("offline-fixture")
     await model.client._client.aclose()
@@ -39,10 +47,10 @@ async def check():
     await session.accept({"seq": 1, "op": "say", "text": "你好"})
     await session.job
     await model.client.close()
-    assert events[-1].get("done") and "你好杭州" in "".join(e.get("delta", "") for e in events), events
+    assert events[-1].get("done") and "".join(parts) == "".join(e.get("delta", "") for e in events), events
     assert "offline-fixture" not in str(events)
     assert arithmetic("89*78") == "6942"
-    print("PASS bundled AgentScope, mocked DeepSeek stream and tools")
+    print("PASS bundled AgentScope, mocked DeepSeek Markdown stream and tools")
 
     async with async_playwright() as pw:
         assert pw.chromium.name == "chromium"

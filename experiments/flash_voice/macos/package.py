@@ -14,7 +14,7 @@ VOICE = HERE.parent
 ROOT = VOICE.parents[1]
 BUILD = ROOT / ".tools/mac-dist"
 OUT = ROOT / "dist"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 PY = "3.12.13"
 
 
@@ -75,7 +75,7 @@ def assemble(arch, app, work):
 
     info = dict(CFBundleIdentifier="com.antact.voice.local", CFBundleName="AntAct",
                 CFBundleExecutable="AntAct", CFBundlePackageType="APPL", CFBundleIconFile="AntAct",
-                CFBundleShortVersionString=VERSION, CFBundleVersion="1", LSUIElement=True,
+                CFBundleShortVersionString=VERSION, CFBundleVersion="2", LSUIElement=True,
                 LSMinimumSystemVersion="26.0", NSHighResolutionCapable=True,
                 NSMicrophoneUsageDescription="在这台 Mac 上听写和消除回声。麦克风音频不上传。",
                 NSSpeechRecognitionUsageDescription="本机中文听写。定稿文字会发送给 DeepSeek。")
@@ -86,7 +86,7 @@ def assemble(arch, app, work):
     run("swift", "-module-cache-path", cache, HERE / "Icon.swift", icons)
     run("iconutil", "-c", "icns", icons, "-o", res / "AntAct.icns")
     sources = ["../screen_caption/Microphone", "VoiceInput", "Dictation", "Connection", "Dialogue",
-               "AgentKey", "Panel", "VoiceView", "Preview"]
+               "AgentKey", "Panel", "VoiceView", "ReplyMarkdown", "ReplyView", "Preview"]
     run("swiftc", "-swift-version", "5", "-parse-as-library", "-target", f"{arch}-apple-macosx26.0",
         "-D", "LOCAL_AGENT", "-module-cache-path", cache, "-O",
         *(VOICE / (s + ".swift") for s in sources), "-o", mac / "AntAct")

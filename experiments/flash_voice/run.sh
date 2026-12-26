@@ -11,7 +11,7 @@ if [[ "${1:-}" == --check-echo ]]; then
   swiftc "${options[@]}" "${sources[@]}" EchoCheck.swift -o "$out/check-echo"
   exec "$out/check-echo"
 fi
-sources+=(Dictation.swift Connection.swift Dialogue.swift)
+sources+=(Dictation.swift Connection.swift Dialogue.swift ReplyMarkdown.swift)
 export UV_PROJECT_ENVIRONMENT="$out/browser"
 if [[ "${1:-}" != --test && ( ! -x "$out/browser/bin/python" || browser/uv.lock -nt "$out/browser/.installed" || browser/pyproject.toml -nt "$out/browser/.installed" ) ]]; then
   uv sync --project browser --frozen --python 3.11
@@ -37,7 +37,7 @@ if [[ "${1:-}" == --test || "${1:-}" == --test-browser ]]; then
   fi
   exit
 fi
-sources+=(Panel.swift VoiceView.swift Preview.swift AgentKey.swift)
+sources+=(Panel.swift VoiceView.swift ReplyView.swift Preview.swift AgentKey.swift)
 if [[ ! -x "$bin" || $(find "${sources[@]}" browser/driver.py run.sh -newer "$bin" -print -quit) ]]; then
   swiftc "${options[@]}" "${sources[@]}" -o "$bin"
   mkdir -p "$app/Contents/Resources"

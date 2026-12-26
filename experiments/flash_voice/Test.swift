@@ -109,6 +109,70 @@ import AVFoundation
     )
   }
 
+  static func testMarkdown() {
+    let answer = ReplyMarkdown(
+      """
+      ## 说明
+
+      1. **重点** 和 `示例`
+         - [说明](https://example.org) 与 [本机](file:///tmp/example)
+      2. 第二步
+
+      > 第一行
+      > 第二行
+
+      ---
+
+      | 项目 | 值 |
+      | --- | ---: |
+      | **速度** | 10 |
+      | 其他 | |
+      """)
+    let blocks = answer.blocks
+    precondition(
+      blocks.map(\.kind) == [
+        .heading(2), .paragraph, .paragraph, .paragraph, .paragraph, .divider, .table,
+      ])
+    precondition(blocks.compactMap(\.marker) == ["1.", "•", "2."] && blocks[2].indent == 1)
+    precondition(
+      blocks[1].text.runs.contains {
+        $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+      })
+    precondition(
+      blocks[1].text.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+    precondition(blocks[2].text.runs.compactMap { $0.link?.scheme } == ["https"])
+    precondition(blocks[4].quoted && blocks[4].plain == "第一行\n第二行")
+    precondition(blocks[6].plain == "项目\t值\n速度\t10\n其他\t")
+    precondition(blocks[6].columns.last?.alignment == .right)
+    precondition(answer.plainText.contains("1. 重点 和 示例\n• 说明 与 本机"))
+    precondition(ReplyMarkdown("![插图](https://example.org/a)").plainText == "插图")
+    precondition(ReplyMarkdown("没有格式\n第二行").plainText == "没有格式\n第二行")
+    precondition(ReplyMarkdown("").blocks.isEmpty)
+
+    var chat = Dialogue()
+    _ = chat.request("say", text: "**保留输入**")
+    chat.receive(["seq": 1, "kind": "message", "text": "**保留输入**"])
+    let chunks = ["``", "`swift\n", "let n = 2 * 3\n", "``", "`\n\n", "**结", "果**。"]
+    for part in chunks {
+      chat.receive(["seq": 1, "delta": part])
+      _ = ReplyMarkdown(chat.turns[0].answer)
+    }
+    chat.receive(["seq": 1, "done": true])
+    precondition(chat.turns[0].answer == chunks.joined() && chat.turns[0].question == "**保留输入**")
+    let rendered = ReplyMarkdown(chat.turns[0].answer)
+    precondition(rendered.blocks.first?.kind == .code("swift"))
+    precondition(rendered.blocks.first?.plain == "let n = 2 * 3\n")
+    precondition(rendered.spokenText == "结果。")
+    var speech = ReplyNarration()
+    precondition(chunks.compactMap { speech.append($0, done: false) } == ["结果。"])
+    precondition(speech.append("", done: true) == nil)
+    precondition(speech.append("**你好。", done: false) == nil)
+    precondition(speech.append("**\n", done: false) == "你好。")
+    precondition(speech.append("[下一步](https://example.org)", done: true) == "下一步")
+    print(
+      "PASS Markdown blocks, inline formatting, links, tables, streaming, copying and narration")
+  }
+
   @MainActor static func testBrowser() async throws {
     signal(SIGPIPE, SIG_IGN)
     let connection = Connection(fixture: true)
@@ -197,6 +261,7 @@ import AVFoundation
     }
     try testVoiceInput()
     testTurns()
+    testMarkdown()
     var q = FinalQueue()
     let first = q.start()
     let second = q.start()

@@ -51,7 +51,7 @@ import SwiftUI
   private let connection = Connection()
   private let voice = Dictation()
   private let speaker = AVSpeechSynthesizer()
-  private var spokenBuffer = ""
+  private var narration = ReplyNarration()
   private var noticeTimeout: Task<Void, Never>?
 
   var connected: Bool { link == .online }
@@ -221,18 +221,14 @@ import SwiftUI
     // Keep audio playing while B considers an interjection. A new answer
     // replaces it only when text really arrives.
     if firstText || msg["tool"] != nil { stopSpeaking() }
-    if previous == seq, reading {
-      if let delta = msg["delta"] as? String { spokenBuffer += delta }
-      if msg["done"] != nil || spokenBuffer.last.map({ "。？！!?\n".contains($0) }) == true {
-        let sentence = spokenBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
-        spokenBuffer = ""
-        if !sentence.isEmpty {
-          let utterance = AVSpeechUtterance(string: sentence)
-          utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-          speaker.speak(utterance)
-          speaking = true
-        }
-      }
+    if previous == seq, reading,
+      let sentence = narration.append(
+        msg["delta"] as? String ?? "", done: msg["done"] as? Bool == true)
+    {
+      let utterance = AVSpeechUtterance(string: sentence)
+      utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+      speaker.speak(utterance)
+      speaking = true
     }
   }
 
@@ -246,7 +242,7 @@ import SwiftUI
   }
 
   private func stopSpeaking() {
-    spokenBuffer = ""
+    narration = ReplyNarration()
     speaker.stopSpeaking(at: .immediate)
     speaking = false
   }
