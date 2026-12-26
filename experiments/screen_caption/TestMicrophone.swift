@@ -50,6 +50,9 @@ struct AudioTest {
     let frame = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600)!
     frame.frameLength = 1600
     var starts = 0, parts = [Data](), ends = [Data]()
+    var live = Data(), levels = 0
+    mic.onLevel = { _ in levels += 1 }
+    mic.onLivePCM = { pcm, _ in live.append(pcm) }
     mic.onVoiceStart = { starts += 1 }
     mic.onSegment = { parts.append($0) }
     func feed(_ n: Int, _ amplitude: Float) throws {
@@ -58,6 +61,7 @@ struct AudioTest {
     }
     // The eighth quiet frame lands exactly on the former rejection boundary.
     try feed(92, 0.1)
+    precondition(live.count == 92 * 3200 && levels == 92 && ends.isEmpty)
     try feed(8, 0)
     precondition(parts.isEmpty && ends.map(\.count) == [320000])
     try feed(75, 0.1)
@@ -71,6 +75,7 @@ struct AudioTest {
     precondition(!mic.speaking && ends.count == 2)
     precondition(parts.allSatisfy { $0.count <= 320000 && $0.count % 3200 == 0 })
     precondition(parts.reduce(ends[1].count) { $0 + $1.count } == 286 * 3200)
+    precondition(live == ends[0] + parts.reduce(Data(), +) + ends[1])
     // Speech stops just before the cap, with only one quiet frame still due.
     try feed(93, 0.1)
     try feed(7, 0)

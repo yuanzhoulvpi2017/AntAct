@@ -10,6 +10,8 @@ final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
 {
   var onReady: () -> Void = {}
   var onVoiceStart: () -> Void = {}
+  var onLevel: ((Double) -> Void)?
+  var onLivePCM: ((Data, Bool) -> Void)?
   var onAudio: (Data, Data?, Bool) -> Void = { _, _, _ in }
   var onError: (String) -> Void = { _ in }
 
@@ -51,6 +53,8 @@ final class AXRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate,
       session.addOutput(output)
       output.setSampleBufferDelegate(self, queue: .main)
       let mic = Microphone(maxSeconds: 10)
+      mic.onLevel = onLevel
+      mic.onLivePCM = onLivePCM
       mic.onVoiceStart = { [weak self] in self?.onVoiceStart() }
       mic.onSegment = { [weak self] pcm in self?.onAudio(pcm, nil, false) }
       self.mic = mic

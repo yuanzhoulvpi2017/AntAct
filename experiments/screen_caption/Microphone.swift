@@ -17,6 +17,8 @@ final class Microphone {
   private var pauseSum = 0.0
   private let pauseFrames = 8
   var onVoiceStart: () -> Void = {}
+  var onLevel: ((Double) -> Void)?
+  var onLivePCM: ((Data, Bool) -> Void)?
   // Opt in to streaming one utterance. Only onPhrase closes it after silence.
   var onSegment: ((Data) -> Void)?
   let maxBytes: Int
@@ -130,6 +132,7 @@ final class Microphone {
       samples.removeFirst(bytes)
       chunks += 1
       rms = level(block)
+      onLevel?(rms)
       let voiced = isVoiced(rms)
       if discarding {
         quiet = voiced ? 0 : quiet + 1
@@ -149,8 +152,10 @@ final class Microphone {
         pauseSum = 0
         preRoll = Data()
         onVoiceStart()
+        onLivePCM?(speech, voiced)
       } else {
         speech.append(block)
+        onLivePCM?(block, voiced)
       }
       quiet = voiced ? 0 : quiet + 1
       if quiet < pauseFrames, speech.count >= maxBytes, let onSegment {

@@ -2,4 +2,4 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-exec bash ../skyfall/run.sh "$@"
+exec bash ../flash_voice/run.sh "$@"

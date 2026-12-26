@@ -6,14 +6,13 @@
 >
 > 不用等到句号。
 
-本分支已经切换到 [AntAct Pilot](experiments/skyfall/README.md)。一个本地 Skyfall 模型持有当前任务，读取界面、选择操作、检查结果。支持文字、中文语音、暂停、改口和只读提问。安装后默认在模拟桌面演练。
+本分支优先验证 [AntAct Voice](experiments/flash_voice/README.md) 的持续语音对话。Mac 提供增量字幕和本机听写，Ubuntu 上同一个 AgentScope 助手使用 DeepSeek Flash 流式回答，支持暂停、继续和改口。默认不开麦，不操作电脑。
 
 ```bash
-bash experiments/skyfall/setup.sh
-bash experiments/skyfall/run.sh
+bash experiments/flash_voice/run.sh
 ```
 
-[参考 AnyDive 的设计与差异](experiments/skyfall/AnyDive.md) · [实测记录](experiments/skyfall/results/practice.txt)
+[交互设计和验收目标](experiments/flash_voice/DESIGN.md) · [部署与测试记录](experiments/flash_voice/README.md) · [旧版 Pilot](experiments/skyfall/README.md)
 
 ## 早期研究目标
 
